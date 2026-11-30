@@ -17,6 +17,11 @@ diagnostic files outside the repository and still attempt resource cleanup.
 
 - Identify the application, change owner, MySQL endpoint/account, Vault endpoint,
   `secret` KV mount, database mount/connection, roles and recovery plan.
+- Have the operator set `LEASE_MCP_MYSQL_APPROVED_CONNECTION_URLS` and
+  `LEASE_MCP_MYSQL_APPROVED_PROOF_ENDPOINTS` in the backend's private configuration.
+  The exact Vault-plugin template and host-side proof endpoint may differ.
+  No tool argument can approve a new destination; a missing or mismatched
+  destination must fail before credential retrieval.
 - Use fresh scanner metadata: approved absolute source path, current one-based
   line and compatible SHA-256 fingerprint when available. Never use historical
   line numbers or read a credential file into Bob.
@@ -69,9 +74,10 @@ diagnostic files outside the repository and still attempt resource cleanup.
    full application verification, even though owner data remains available.
 6. Run the same gate and require exit `0`. Do not disable the gate to make it pass.
 7. Verify automatic credential/pool rollover beyond maximum TTL under actual
-   database traffic. The bundled pool blocks new SQL after an unusable lease,
-   marks readiness down, and retries recovery without service restart. Cached
-   responses and already-running transactions are not forcibly cancelled.
+   database traffic. The bundled pool blocks new SQL after an unusable lease
+   and retries recovery without service restart. Lease-aware readiness must be
+   configured explicitly; the TLS/AppRole acceptance test verifies that group.
+   Cached responses and already-running transactions are not forcibly cancelled.
 
 ## Handoff
 

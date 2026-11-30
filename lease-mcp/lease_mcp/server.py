@@ -191,6 +191,55 @@ def _mysql_tls_options() -> tuple[dict, dict]:
     return plugin, connector
 
 
+def _mysql_destination_config(variable: str) -> list:
+    _load_env_config()
+    configured = os.environ.get(variable)
+    if not configured:
+        _fail("MYSQL_DESTINATIONS_REQUIRED", f"Configure {variable} privately before using this tool.")
+    try:
+        destinations = json.loads(configured)
+    except ValueError:
+        _fail("MYSQL_DESTINATIONS_INVALID", f"{variable} must be a non-empty JSON array.")
+    if not isinstance(destinations, list) or not destinations:
+        _fail("MYSQL_DESTINATIONS_INVALID", f"{variable} must be a non-empty JSON array.")
+    return destinations
+
+
+def _approve_mysql_connection(connection_url: str) -> None:
+    variable = "LEASE_MCP_MYSQL_APPROVED_CONNECTION_URLS"
+    destinations = _mysql_destination_config(variable)
+    if any(
+        not isinstance(value, str)
+        or not value.startswith("{{username}}:{{password}}@")
+        or "*" in value
+        or any(character.isspace() or ord(character) < 32 or ord(character) == 127 for character in value)
+        for value in destinations
+    ):
+        _fail("MYSQL_DESTINATIONS_INVALID", f"{variable} must contain exact connection templates, not credentials or wildcards.")
+    if connection_url not in destinations:
+        _fail("MYSQL_DESTINATION_NOT_APPROVED", "The connection template is not in the owner-approved destination list.")
+
+
+def _approve_mysql_proof(host: str, port: int) -> None:
+    variable = "LEASE_MCP_MYSQL_APPROVED_PROOF_ENDPOINTS"
+    destinations = _mysql_destination_config(variable)
+    for value in destinations:
+        if (
+            not isinstance(value, dict) or set(value) != {"host", "port"}
+            or not isinstance(value["host"], str) or not value["host"]
+            or any(character.isspace() or ord(character) < 32 or ord(character) == 127
+                   or character in "/\\@?#*" for character in value["host"])
+            or not isinstance(value["port"], int) or isinstance(value["port"], bool)
+            or not 1 <= value["port"] <= 65535
+        ):
+            _fail("MYSQL_DESTINATIONS_INVALID", f"{variable} must contain exact host/port objects.")
+    if (
+        not isinstance(host, str) or not isinstance(port, int) or isinstance(port, bool)
+        or not any(value["host"] == host and value["port"] == port for value in destinations)
+    ):
+        _fail("MYSQL_DESTINATION_NOT_APPROVED", "The proof endpoint is not in the owner-approved destination list.")
+
+
 @mcp.tool()
 def quarantine_secret(
     source_path: str,
@@ -287,9 +336,10 @@ def configure_mysql_connection(
     ] if root_rotation_statements is None else root_rotation_statements
     if not statements or any(not statement.strip() for statement in statements):
         _fail("ROTATION_SQL_INVALID", "Provide non-empty reviewed root-rotation statements.")
+    _approve_mysql_connection(connection_url)
+    tls, _ = _mysql_tls_options()
     client = get_vault_client()
     admin_password = _quarantined_secret(client, quarantine_id)
-    tls, _ = _mysql_tls_options()
     with _vault_operation("DATABASE_CONFIG_FAILED", "Failed to configure the MySQL connection. Check endpoint, privileges, and template."):
         client.secrets.database.configure(
             name=name, plugin_name="mysql-database-plugin", connection_url=connection_url,
@@ -392,9 +442,10 @@ def prove_dead(
     username: str = "root",
 ) -> ProveDeadResult:
     """Test a verified quarantined value; only MySQL error 1045 proves rejection."""
+    _approve_mysql_proof(host, port)
+    _, tls = _mysql_tls_options()
     client = get_vault_client()
     candidate = _quarantined_secret(client, quarantine_id)
-    _, tls = _mysql_tls_options()
     connection = None
     result: Literal["INCONCLUSIVE", "ACCEPTED", "REJECTED"] = "INCONCLUSIVE"
     proof: Literal[

@@ -80,13 +80,25 @@ def test_skill_workflow_over_stdio(tmp_path: Path, disposable_service_environmen
             connection.commit()
 
     async def workflow():
-        transport = StdioTransport(
-            command=sys.executable,
-            args=["-m", "lease_mcp.server"],
-            cwd=str(tmp_path),
-            env={"VAULT_ADDR": vault_addr, "VAULT_TOKEN": token},
-            log_file=log,
-        )
+        with socket.socket() as unused_endpoint:
+            unused_endpoint.bind(("127.0.0.1", 0))
+            unused_port = unused_endpoint.getsockname()[1]
+            endpoints = json.loads(os.environ["LEASE_MCP_MYSQL_APPROVED_PROOF_ENDPOINTS"])
+            endpoints.append({"host": "127.0.0.1", "port": unused_port})
+            transport = StdioTransport(
+                command=sys.executable,
+                args=["-m", "lease_mcp.server"],
+                cwd=str(tmp_path),
+                env={
+                    "VAULT_ADDR": vault_addr, "VAULT_TOKEN": token,
+                    "LEASE_MCP_MYSQL_APPROVED_CONNECTION_URLS": os.environ["LEASE_MCP_MYSQL_APPROVED_CONNECTION_URLS"],
+                    "LEASE_MCP_MYSQL_APPROVED_PROOF_ENDPOINTS": json.dumps(endpoints),
+                },
+                log_file=log,
+            )
+            await run_workflow(transport, unused_port)
+
+    async def run_workflow(transport, unused_port):
         async with Client(transport, timeout=30) as client:
             tools = await client.list_tools()
             assert {tool.name for tool in tools} == {
@@ -128,6 +140,13 @@ def test_skill_workflow_over_stdio(tmp_path: Path, disposable_service_environmen
                 "mount_path": mount,
             })
             assert configured["status"] == "CONFIGURED"
+            blocked = await client.call_tool(
+                "prove_dead", {"quarantine_id": reference, "host": "unapproved.example.test", "port": 3307},
+                raise_on_error=False,
+            )
+            assert blocked.is_error
+            assert "MYSQL_DESTINATION_NOT_APPROVED" in str(blocked.content)
+            check_no_secrets(str(blocked.content))
             credentials = []
             for role in roles:
                 created = await call("create_dynamic_role", {
@@ -147,13 +166,10 @@ def test_skill_workflow_over_stdio(tmp_path: Path, disposable_service_environmen
             assert active["result"] == "ACCEPTED"
             assert active["connection_rejected"] is False
             assert active["proof_status"] == "ERROR_CREDENTIAL_STILL_ACTIVE"
-            with socket.socket() as unused_endpoint:
-                unused_endpoint.bind(("127.0.0.1", 0))
-                port = unused_endpoint.getsockname()[1]
-                inconclusive = await call("prove_dead", {"quarantine_id": reference, "port": port})
-                assert inconclusive["result"] == "INCONCLUSIVE"
-                assert inconclusive["connection_rejected"] is False
-                assert inconclusive["proof_status"] == "INCONCLUSIVE_DB_UNREACHABLE"
+            inconclusive = await call("prove_dead", {"quarantine_id": reference, "port": unused_port})
+            assert inconclusive["result"] == "INCONCLUSIVE"
+            assert inconclusive["connection_rejected"] is False
+            assert inconclusive["proof_status"] == "INCONCLUSIVE_DB_UNREACHABLE"
 
             rotated = await call("rotate_root", {"db_name": connection_name, "mount_path": mount})
             assert rotated["status"] == "ROOT_ROTATED"

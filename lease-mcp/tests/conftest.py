@@ -11,6 +11,17 @@ from urllib.parse import urlparse
 import pytest
 
 
+@pytest.fixture
+def approved_unit_destinations(monkeypatch):
+    """Explicit destinations for tests with mocked outbound transports only."""
+    monkeypatch.setenv("LEASE_MCP_MYSQL_APPROVED_CONNECTION_URLS", json.dumps([
+        "{{username}}:{{password}}@tcp(127.0.0.1:3306)/petclinic",
+    ]))
+    monkeypatch.setenv("LEASE_MCP_MYSQL_APPROVED_PROOF_ENDPOINTS", json.dumps([
+        {"host": "127.0.0.1", "port": 3306}, {"host": "127.0.0.1", "port": 1},
+    ]))
+
+
 def is_mysql_3307_available() -> bool:
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as connection:

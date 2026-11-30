@@ -80,6 +80,42 @@ def test_local_clean_and_placeholders(tmp_path, content, suffix):
     assert run_gate(tmp_path, target).returncode == 0
 
 
+@pytest.mark.parametrize("suffix", [".md", ".markdown"])
+def test_markdown_docker_password_is_found_with_the_backend_fingerprint(tmp_path, suffix):
+    target = tmp_path / ("README" + suffix)
+    target.write_text(f"# Demo\n```sh\ndocker run -e MYSQL_ROOT_PASSWORD='{SYNTHETIC}' mysql:8.4.5\n```\n")
+    assert run_gate(tmp_path, tmp_path).returncode == 1
+    finding, = json.loads((tmp_path / "safe-report.json").read_text())["findings"]
+    assert finding["path"] == str(target)
+    assert finding["line"] == 3
+    assert finding["status"] == "UNQUARANTINED_STATIC_SECRET"
+    assert finding["fingerprint"] == "sha256:" + hashlib.sha256(SYNTHETIC.encode()).hexdigest()
+
+
+@pytest.mark.parametrize("reference", [
+    "${MYSQL_ROOT_PASSWORD}", '"${MYSQL_ROOT_PASSWORD}"',
+    "${MYSQL_ROOT_PASSWORD:-}", "$MYSQL_ROOT_PASSWORD",
+])
+def test_markdown_shell_references_are_not_static_passwords(tmp_path, reference):
+    target = tmp_path / "README.md"
+    target.write_text(f"docker run -e MYSQL_ROOT_PASSWORD={reference} mysql:8.4.5\n")
+    assert run_gate(tmp_path, target).returncode == 0
+
+
+def test_markdown_export_password_is_found_without_reading_prose_as_shell(tmp_path):
+    target = tmp_path / "README.md"
+    target.write_text(f"Prose about a password.\nexport MYSQL_ROOT_PASSWORD='{SYNTHETIC}'\n")
+    assert run_gate(tmp_path, target).returncode == 1
+    assert json.loads((tmp_path / "safe-report.json").read_text())["findings"][0]["line"] == 2
+
+
+def test_markdown_nonempty_shell_default_is_not_hidden(tmp_path):
+    target = tmp_path / "README.md"
+    target.write_text("docker run -e MYSQL_ROOT_PASSWORD=${PASSWORD:-static-default} mysql:8.4.5\n")
+    assert run_gate(tmp_path, target).returncode == 1
+    assert json.loads((tmp_path / "safe-report.json").read_text())["findings"][0]["status"] == "UNSUPPORTED_CREDENTIAL_VALUE"
+
+
 def test_repeated_directory_scan_does_not_scan_its_own_sanitized_report(tmp_path):
     (tmp_path / "application.yml").write_text("password: ${DB_PASSWORD:}\n")
     for _ in range(2):

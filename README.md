@@ -56,7 +56,7 @@ Rotation requires an **accepted baseline** first. Only MySQL error **1045** coun
 - **Check before rotating.** The original credential must be verified as accepted first, so parsing the wrong value can't fake a rejection.
 - **Parse, don't execute.** Supported literal values are parsed, not evaluated. Escaped dollar/backtick tests compare extraction with Bash's literal semantics.
 - **Never lose the source.** Source bytes and file modes are preserved, concurrent changes are detected, and safe recovery metadata is kept if Vault storage succeeds but source replacement fails.
-- **Least privilege per service.** Each service gets its own role. Schema and data are seeded as an explicit administrator step, not by the application's data users.
+- **Separate service roles.** Each service gets its own login; default DML grants cover `petclinic.*`, not isolated per-service tables. Schema and data are seeded as an explicit administrator step, not by the application's data users.
 - **Recover from expired leases.** Credentials are reacquired after a terminal lease state instead of retrying an operation that refuses the empty state.
 - **Admin credentials stay out of services.** Generated administrative credentials are never passed to the Java service processes.
 - **Failures stay visible.** When cleanup fails, the original failure and the retained-log location are preserved.
@@ -64,7 +64,7 @@ Rotation requires an **accepted baseline** first. Only MySQL error **1045** coun
 
 ## Testing
 
-Fresh offline results: **232 Python tests passed (3 opt-in live tests skipped), 92 Java tests passed, 5 Node timezone tests passed.**
+Fresh offline results: **296 Python tests passed (3 opt-in live tests skipped).** The unchanged application modules retain the separately recorded 92 Java and 5 Node timezone test results.
 
 The Java total: Gateway 22, Customers 16, Vets 1, Visits 1, GenAI 8, Config Server 1, Discovery 1, and shared Vault support 42 (including native lease scheduling and combined-profile Config Server import checks). Admin builds but has no tests.
 
@@ -87,13 +87,17 @@ lease-mcp/.venv/bin/python scripts/demo.py --allow-disposable-changes --integrat
 
 The third checks TLS/AppRole authentication, short maximum-TTL pool rollover, expired-lease readiness, and a Vault outage and recovery. It needs caller-owned TLS resources and a specific owned Vault PID, so a normal `pytest` run doesn't enable it.
 
-All three were also run separately against fresh resources. The TLS run used 45-second maximum database leases and 105 seconds of traffic: **192 successful operations per service**, three observed database users per pool, and no normal-rollover failures. During a **25-second Vault pause**, readiness and new work failed closed, then recovered without restarting any service. See the evidence for each test's execution status; a skipped test is never counted as passed.
+All three were also run separately against fresh resources. The latest TLS run used 45-second maximum database leases and 105 seconds of traffic: **193 successful operations per service**, three observed database users per pool, and no normal-rollover failures. During a **25-second Vault pause**, readiness and new work failed closed, then recovered without restarting any service. Both Python and C-extension MySQL clients also rejected untrusted certificates, wrong hostnames, and a peer without TLS before authentication. See the evidence for each test's execution status; a skipped test is never counted as passed.
 
 ### Scanner gate
 
 `scripts/ci-vault-radar-gate.sh` uses the backend parser offline. If HCP scanner configuration is present, it requires real Vault Radar and never silently falls back. Exit 0 means no findings, 1 means findings, and 2 means a scan or configuration error. Reports contain locations, statuses, and optional fingerprints, never matched values.
 
 Safe empty-default references are distinguished from nonempty defaults. The intentional demo password stays a finding until a replay copy is sanitized. A clean scan is not proof of database rejection; that's what `prove_dead` is for.
+
+The local fallback scans YAML, properties, `.conf` and `.env` files, plus credential assignments in `docker`/`export` command lines in Markdown. It does not scan arbitrary prose, images, audio, video or Git history. Use a broader approved scanner for those surfaces; a local result is not a Radar cloud result.
+
+Scanning the tracked demo tree intentionally reports its two starting password locations and upstream GenAI example/default values. Do not expect that entire tree to be clean or suppress those findings. Run before/after checks on the explicitly approved remediation copies; unrelated findings remain unresolved.
 
 ## Quick start
 
@@ -149,9 +153,24 @@ colima delete "$DEMO_PROFILE" --force
 
 [`.bob/mcp.json`](.bob/mcp.json) runs the project's virtual environment. Configure Vault authentication privately in the backend environment, and never put tokens in that file or in chat. Restart the MCP connection after changing its environment.
 
+Before a tool can use a quarantined value, the operator must also set exact approved destinations in the ignored `lease-mcp/.env` or the backend process environment:
+
+```dotenv
+LEASE_MCP_MYSQL_APPROVED_CONNECTION_URLS=["{{username}}:{{password}}@tcp(mysql:3306)/petclinic"]
+LEASE_MCP_MYSQL_APPROVED_PROOF_ENDPOINTS=[{"host":"127.0.0.1","port":3307}]
+```
+
+These example addresses apply only to the disposable replay: Vault reaches the container as `mysql:3306`, while the host-side proof uses `127.0.0.1:3307`. Use the reviewed addresses for your own infrastructure. No destinations are implicitly approved, including the tool's default port 3306. Aliases, other ports and changed connection options require their own exact approval. Missing/invalid settings or an unapproved destination fail before Vault access or credential retrieval. The replay supplies only its own fixed destinations after its explicit approval flag.
+
+When MySQL TLS is configured, proof certificate verification uses the approved proof hostname/IP, which must match a certificate SAN. `LEASE_MCP_MYSQL_SERVER_NAME` applies to the Vault plugin, not a different hostname for the Python proof. Destination approval is additional to TLS and scoped Vault permissions; it does not replace them.
+
 ## What's next
 
 Leak to Lease is being turned into an IBM Bob skill.
+
+## Validation scope
+
+This is a prototype on the documented MySQL/Vault setup, not a load-tested or arbitrary-database system. The recorded lease-expiry readiness checks belong to the TLS/AppRole acceptance configuration; the normal replay checks overall service health. Cached responses and transactions borrowed before expiry are not forcibly cancelled.
 
 ## Credits
 

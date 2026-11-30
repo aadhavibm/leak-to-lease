@@ -7,19 +7,25 @@ was unavailable.
 
 ## Current checks
 
-- 232 offline Python tests passed. The normal run skips three opt-in live tests.
+- 296 offline Python tests passed. The normal run skips three opt-in live tests.
 - All three live tests were executed separately: database lifecycle, actual
   stdio MCP transport, and TLS/AppRole maximum-TTL/outage recovery.
-- 92 Java tests and five Node timezone tests passed.
+- The unchanged application modules retain the separately recorded 92 Java
+  and five Node timezone test results; this backend hardening did not modify them.
 - The six-service replay accepted the original credential, verified application
   reads and a new visit, rotated the root credential, observed MySQL error 1045
   for the original value, and verified application work again.
 - With 45-second maximum database leases and 105 seconds of traffic, each data
-  service completed 192 operations and used three different database users.
+  service completed 193 operations and used three different database users.
   The run recorded no normal-rollover failures. After a 25-second Vault pause,
   readiness/new work failed closed and recovered without restarting services.
 - A fresh synthetic-only local-parser check measured two findings before
   sanitization and none afterward. This was not a Vault Radar scan.
+- Exact owner-approved destination templates and proof endpoints are required
+  before either credential-using tool can access Vault. Missing, malformed,
+  aliased and changed destinations were rejected in both backend profiles.
+- Both installed MySQL connector implementations rejected wrong certificate
+  identities, untrusted CAs and a peer advertising no TLS.
 
 Timed acceptance was rerun with host idle sleep prevented. Earlier attempts
 affected by host suspension were not counted as passes.
@@ -36,5 +42,8 @@ zero-findings output. These files do not establish that the current tree is
 clean or that a credential is rejected by MySQL.
 
 The fresh Radar rerun could not authenticate because private HCP configuration
-was unavailable. Fresh Bob-service orchestration was also blocked by its HTTP
-525 response. Neither was substituted with a mocked success.
+was unavailable. The latest full Bob-orchestration attempt was blocked by an
+invalid/expired API key before workflow calls; it was not counted as passed.
+Earlier successful Bob tests apply to their earlier recorded revisions, not
+automatically to this hardening change. The hardened backend's direct, real
+stdio MCP workflow was executed successfully instead.

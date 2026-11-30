@@ -108,14 +108,32 @@ def run_demo(test_file: str | None = None) -> None:
         require(len(list((PETCLINIC / f"spring-petclinic-{service}/target").glob("*.jar"))) == 1,
                 "Build the PetClinic jars with ./mvnw -B package -DskipTests first.")
 
+    template = ROOT / "targets/spring-petclinic-microservices-config"
+    config = template / "application.yml"
+    line = next((i for i, text in enumerate(config.read_text().splitlines(), 1)
+                 if text.lstrip().startswith("password:")), None)
+    if line is None:
+        raise RuntimeError("The demo configuration is missing its intentional fake password line; no resources were started.")
+    password = prepare_secret_line(config, line).raw_secret
+    readme_fixture = None
+    if not test_file:
+        readme_text = (PETCLINIC / "README.md").read_text()
+        readme_line = next((i for i, text in enumerate(readme_text.splitlines(), 1)
+                            if "docker run -e MYSQL_ROOT_PASSWORD=" in text), None)
+        if readme_line is None:
+            raise RuntimeError("The PetClinic README is missing its intentional demo credential command; no resources were started.")
+        readme_fixture = (readme_text, readme_line)
     workspace = Path(tempfile.mkdtemp(prefix="ltl-demo-"))
     owner = "ltl-" + uuid.uuid4().hex
     env = dict(os.environ, LEASE_MCP_TEST_OWNER=owner, VAULT_TOKEN=secrets.token_urlsafe(32),
-               VAULT_ADDR="http://127.0.0.1:18200", LEASE_MCP_PYTHON=sys.executable)
-    template = ROOT / "targets/spring-petclinic-microservices-config"
-    config = template / "application.yml"
-    line = next(i for i, text in enumerate(config.read_text().splitlines(), 1) if text.lstrip().startswith("password:"))
-    env["MYSQL_ROOT_PASSWORD"] = prepare_secret_line(config, line).raw_secret
+               VAULT_ADDR="http://127.0.0.1:18200", LEASE_MCP_PYTHON=sys.executable,
+               MYSQL_ROOT_PASSWORD=password)
+    env["LEASE_MCP_MYSQL_APPROVED_CONNECTION_URLS"] = json.dumps([
+        "{{username}}:{{password}}@tcp(mysql:3306)/petclinic",
+    ])
+    env["LEASE_MCP_MYSQL_APPROVED_PROOF_ENDPOINTS"] = json.dumps([
+        {"host": "127.0.0.1", "port": 3307},
+    ])
     compose_command = ["docker-compose"] if shutil.which("docker-compose") else ["docker", "--context", context, "compose"]
     compose = [*compose_command, "--env-file", "/dev/null",
                "-f", str(ROOT / "compose.demo.yml"), "-p", owner]
@@ -138,7 +156,10 @@ def run_demo(test_file: str | None = None) -> None:
         command([*compose, "config", "--quiet"], "compose-config")
         started = True
         command([*compose, "up", "-d", "--wait", "--wait-timeout", "240"], "compose-up")
-        os.environ.update(VAULT_ADDR=env["VAULT_ADDR"], VAULT_TOKEN=env["VAULT_TOKEN"])
+        os.environ.update({key: env[key] for key in (
+            "VAULT_ADDR", "VAULT_TOKEN", "LEASE_MCP_MYSQL_APPROVED_CONNECTION_URLS",
+            "LEASE_MCP_MYSQL_APPROVED_PROOF_ENDPOINTS",
+        )})
         if test_file:
             test_env = {
                 "LEASE_MCP_RUN_DB_INTEGRATION": "1" if test_file == "test_integration.py" else "0",
@@ -161,10 +182,10 @@ def run_demo(test_file: str | None = None) -> None:
             source = private_config / "application.yml"
             quarantined = quarantine_secret(str(source), line)
             readme = workspace / "README.md"
-            readme.write_text((PETCLINIC / "README.md").read_text())
-            readme_line = next(i for i, text in enumerate(readme.read_text().splitlines(), 1)
-                               if "docker run -e MYSQL_ROOT_PASSWORD=" in text)
-            second = quarantine_secret(str(readme), readme_line)
+            if readme_fixture is None:
+                raise RuntimeError("The demo README preflight was not completed.")
+            readme.write_text(readme_fixture[0])
+            second = quarantine_secret(str(readme), readme_fixture[1])
             require(second.fingerprint == quarantined.fingerprint, "Demo source fingerprints differ.")
             before = prove_dead(quarantined.quarantine_id, port=3307)
             require(before.result == "ACCEPTED", "Initial credential was not ACCEPTED.")

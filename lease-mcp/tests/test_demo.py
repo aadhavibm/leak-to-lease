@@ -21,6 +21,35 @@ def load_demo():
     return module
 
 
+@pytest.mark.parametrize("missing", ["password", "readme-command"])
+def test_missing_demo_fixture_fails_before_workspace_or_docker(monkeypatch, tmp_path, missing):
+    module = load_demo()
+    root = tmp_path / "repo"
+    template = root / "targets/spring-petclinic-microservices-config"
+    template.mkdir(parents=True)
+    (template / "application.yml").write_text("name: demo\n" if missing == "password" else "password: synthetic-demo-only\n")
+    application = root / "targets/spring-petclinic-microservices"
+    application.mkdir()
+    (application / "README.md").write_text("No demo credential command.\n")
+    for service in module.SERVICES:
+        target = application / f"spring-petclinic-{service}/target"
+        target.mkdir(parents=True)
+        (target / "demo.jar").touch()
+    monkeypatch.setattr(module, "ROOT", root)
+    monkeypatch.setattr(module, "PETCLINIC", application)
+    monkeypatch.setattr(module.socket, "socket", MagicMock())
+    monkeypatch.setenv("LEASE_MCP_DISPOSABLE_DOCKER_CONTEXT", "owned-test-context")
+    monkeypatch.setenv("DOCKER_CONTEXT", "owned-test-context")
+    docker = Mock(side_effect=AssertionError("Missing fixtures must not contact Docker"))
+    workspace = Mock(side_effect=AssertionError("Missing fixtures must not allocate a workspace"))
+    monkeypatch.setattr(module.subprocess, "run", docker)
+    monkeypatch.setattr(module.tempfile, "mkdtemp", workspace)
+    with pytest.raises(RuntimeError, match="missing.*no resources were started"):
+        module.run_demo()
+    docker.assert_not_called()
+    workspace.assert_not_called()
+
+
 def test_application_check_creates_a_visit_instead_of_assuming_seed_owner_has_one(monkeypatch):
     module = load_demo()
     waiting = Mock()

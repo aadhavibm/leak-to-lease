@@ -22,6 +22,8 @@ from lease_mcp.server import (
     LeaseMcpError, lookup_lease, prove_dead, quarantine_secret,
 )
 
+pytestmark = pytest.mark.usefixtures("approved_unit_destinations")
+
 
 def record(value="synthetic-audit-only"):
     return {"data": {"data": {"credential": value, "fingerprint": compute_fingerprint(value)}}}

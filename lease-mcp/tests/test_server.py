@@ -37,6 +37,8 @@ from lease_mcp.server import (
     rotate_root,
 )
 
+pytestmark = pytest.mark.usefixtures("approved_unit_destinations")
+
 
 def test_fingerprint_generation():
     """Verify SHA-256 fingerprinting produces deterministic, standard format."""

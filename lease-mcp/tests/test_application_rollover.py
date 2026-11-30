@@ -22,7 +22,7 @@ from lease_mcp.server import (
     os.environ.get("LEASE_MCP_RUN_ROLLOVER_INTEGRATION") != "1",
     reason="Requires explicitly owned TLS Vault/MySQL and built application JARs",
 )
-def test_real_approle_max_ttl_rollover_and_outage_recovery(tmp_path, disposable_service_environment):
+def test_real_approle_max_ttl_rollover_and_outage_recovery(tmp_path, disposable_service_environment, monkeypatch):
     root = Path(__file__).resolve().parents[2]
     application = root / "targets/spring-petclinic-microservices"
     address = os.environ["VAULT_ADDR"]
@@ -37,6 +37,12 @@ def test_real_approle_max_ttl_rollover_and_outage_recovery(tmp_path, disposable_
     ).stdout.strip().split(None, 1)
     if len(owner_uid) != 2 or int(owner_uid[0]) != os.getuid() or Path(owner_uid[1]).name != "vault":
         pytest.fail("Refusing to pause a process that is not the current user's approved Vault.", pytrace=False)
+    monkeypatch.setenv("LEASE_MCP_MYSQL_APPROVED_CONNECTION_URLS", json.dumps([
+        "{{username}}:{{password}}@tcp(127.0.0.1:3307)/petclinic",
+    ]))
+    monkeypatch.setenv("LEASE_MCP_MYSQL_APPROVED_PROOF_ENDPOINTS", json.dumps([
+        {"host": "127.0.0.1", "port": 3307},
+    ]))
 
     client = hvac.Client(url=address, token=os.environ["VAULT_TOKEN"], verify=ca, timeout=3)
     password = os.environ["LEASE_MCP_TEST_DB_PASSWORD"]

@@ -201,10 +201,25 @@ else:
     try:
         for path in files:
             suffix = path.suffix.lower()
-            if target.is_dir() and suffix not in {".yaml", ".yml", ".properties", ".conf", ".env"} and path.name != ".env":
+            if target.is_dir() and suffix not in {".yaml", ".yml", ".properties", ".conf", ".env", ".md", ".markdown"} and path.name != ".env":
                 continue
             text = path.read_text(encoding="utf-8")
             lines = text.splitlines(keepends=True)
+            if suffix in {".md", ".markdown"}:
+                for line, raw in enumerate(lines, 1):
+                    if not re.search(r"(?:^|\s)(?:export|docker)(?:\s|$)", raw):
+                        continue
+                    assignments = [
+                        match for match in re.finditer(r"(?<!\S)([A-Za-z_][A-Za-z0-9_]*)=", raw)
+                        if is_credential_key(match.group(1))
+                    ]
+                    if not assignments:
+                        continue
+                    reference = rf"(?:{placeholder}|'{placeholder}'|\"{placeholder}\")(?=\s|$|[;|&<>])"
+                    if all(re.match(reference, raw[match.end():]) for match in assignments):
+                        continue
+                    add_finding(path, line, raw, "shell")
+                continue
             if suffix in {".yaml", ".yml"}:
                 for document in yaml.compose_all(text):
                     yaml_credentials(document, path, lines)

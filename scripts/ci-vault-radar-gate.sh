@@ -27,8 +27,8 @@ sys.path.insert(0, str(Path(root) / "lease-mcp"))
 try:
     import yaml
     from lease_mcp.security import (
-        compute_fingerprint, is_credential_key, parse_and_sanitize_text_line,
-        validate_secret_value,
+        compute_fingerprint, decode_properties_value, is_credential_key,
+        parse_and_sanitize_text_line, parse_properties_assignment, validate_secret_value,
     )
 except (ImportError, OSError):
     print("[CI Gate] ERROR: backend credential parser is unavailable.", file=sys.stderr)
@@ -153,11 +153,6 @@ if radar_configured:
             if type(line) is not int or line < 1:
                 fail("Vault Radar report contains an invalid finding location.")
             finding = {"path": row["path"], "line": line, "status": "RADAR_FINDING"}
-            for field in ("value_hash", "fingerprint"):
-                value = row.get(field)
-                if isinstance(value, str) and re.fullmatch(r"(?:sha256:)?[a-fA-F0-9]{64}", value):
-                    finding["fingerprint"] = "sha256:" + value.removeprefix("sha256:").lower()
-                    break
             findings.append(finding)
     except (OSError, UnicodeError, ValueError):
         fail("Vault Radar failed or produced an unreadable/invalid JSON report.")
@@ -204,7 +199,7 @@ else:
             if target.is_dir() and suffix not in {".yaml", ".yml", ".properties", ".conf", ".env", ".md", ".markdown"} and path.name != ".env":
                 continue
             text = path.read_text(encoding="utf-8")
-            lines = text.splitlines(keepends=True)
+            lines = text.split("\n")
             if suffix in {".md", ".markdown"}:
                 for line, raw in enumerate(lines, 1):
                     if not re.search(r"(?:^|\s)(?:export|docker)(?:\s|$)", raw):
@@ -226,6 +221,15 @@ else:
             else:
                 hint = "shell" if suffix == ".env" or path.name == ".env" else "properties"
                 for line, raw in enumerate(lines, 1):
+                    if hint == "properties":
+                        assignment = parse_properties_assignment(raw)
+                        if assignment is None or not is_credential_key(assignment[0]):
+                            continue
+                        value = decode_properties_value(assignment[1])
+                        if not value or placeholder_value.fullmatch(value):
+                            continue
+                        add_finding(path, line, raw, hint)
+                        continue
                     assignment = re.match(r"^\s*(?:export\s+)?(?P<key>[\w.-]+)\s*[:=]", raw)
                     if not assignment or not is_credential_key(assignment["key"]):
                         continue
@@ -235,8 +239,8 @@ else:
                     if re.fullmatch(r"\s*[\w.-]+\s*[:=]\s*", raw):
                         continue
                     add_finding(path, line, raw, hint)
-    except (OSError, UnicodeError, yaml.YAMLError, RecursionError):
-        fail("Local scanner encountered an unreadable input or invalid YAML.")
+    except (OSError, UnicodeError, ValueError, yaml.YAMLError, RecursionError):
+        fail("Local scanner encountered an unreadable, invalid, or unsupported input.")
 
 try:
     if report.exists() and (report.is_symlink() or not report.is_file()):

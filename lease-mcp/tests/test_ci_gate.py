@@ -39,6 +39,11 @@ def run_gate(workspace: Path, target: Path, **overrides):
     (f'password: "{SYNTHETIC}" # comment\n', ".yaml"),
     (f"spring.datasource.password={SYNTHETIC} # comment\n", ".properties"),
     (f"spring.datasource.password: {SYNTHETIC} # comment\n", ".properties"),
+    (f"spring.datasource.password {SYNTHETIC}\n", ".properties"),
+    (f"spring.datasource.password\t: {SYNTHETIC}\n", ".properties"),
+    (f"spring.datasource.password\f{SYNTHETIC}\n", ".properties"),
+    (rf"spring.datasource.pass\word={SYNTHETIC}" + "\n", ".properties"),
+    (rf"spring.datasource.pass\u0077ord {SYNTHETIC}" + "\n", ".properties"),
     (f"spring.cloud.vault.token={SYNTHETIC}\n", ".properties"),
     (f"MYSQL_ROOT_PASSWORD='{SYNTHETIC}'\n", ".env"),
     ('password: "literal\\u0023escaped"\n', ".yaml"),
@@ -68,6 +73,8 @@ def test_local_finds_credentials_without_printing_values(tmp_path, content, suff
     ("MYSQL_ROOT_PASSWORD=${MYSQL_ROOT_PASSWORD:-}\n", ".env"),
     ("MYSQL_ROOT_PASSWORD=${MYSQL_ROOT_PASSWORD-}\n", ".env"),
     ("password=${DB_PASSWORD_QUARANTINED}\n", ".properties"),
+    (r"spring.datasource.pass\word ${DB_PASSWORD_QUARANTINED}" + "\n", ".properties"),
+    ("password ${SPRING_CLOUD_VAULT_TOKEN:}\n", ".properties"),
     ("MYSQL_ROOT_PASSWORD=$DB_PASSWORD_QUARANTINED\n", ".env"),
     ("# password: fake-comment-only\nname: service\n", ".yaml"),
     ("password:\n", ".yaml"),
@@ -161,6 +168,16 @@ def test_properties_hash_and_placeholder_suffixes_are_not_hidden(tmp_path, conte
     assert run_gate(tmp_path, target).returncode == 1
 
 
+@pytest.mark.parametrize("content", [
+    "spring.datasource.pass\\\nword=synthetic-only\n",
+    "spring.datasource.password=synthetic-\\\ncontinued-only\n",
+])
+def test_continued_properties_fail_closed(tmp_path, content):
+    target = tmp_path / "application.properties"
+    target.write_text(content)
+    assert run_gate(tmp_path, target, EXIT_ON_FAILURE="false").returncode == 2
+
+
 @pytest.mark.parametrize("content,suffix,decoded", [
     ("password: literal#hash # comment\n", ".yaml", "literal#hash"),
     ("password: 'literal # hash' # comment\n", ".yaml", "literal # hash"),
@@ -242,8 +259,11 @@ def fake_radar(tmp_path):
         " value = json.loads(os.environ['RADAR_LOCATION_JSON'])\n"
         " if field == 'metadata.start_line': finding['metadata']['start_line'] = value\n"
         " else: finding[field] = value; finding.pop('metadata')\n"
+        "elif mode == 'vendor-hashes':\n"
+        " finding['value_hash'] = 'opaque-vendor-value-hash'\n"
+        " finding['fingerprint'] = 'b' * 64\n"
         "if mode == 'empty': report.write_text('')\n"
-        "elif mode in {'object', 'location'}: report.write_text(json.dumps(finding, indent=2))\n"
+        "elif mode in {'object', 'location', 'vendor-hashes'}: report.write_text(json.dumps(finding, indent=2))\n"
         "elif mode in {'ndjson', 'radar-052'}: report.write_text(json.dumps(finding) + '\\n' + json.dumps(finding) + '\\n')\n"
         "elif mode == 'array': report.write_text(json.dumps([finding]))\n"
         "elif mode == 'clean-array': report.write_text('[]')\n"
@@ -276,13 +296,23 @@ def test_radar_supported_real_output_shapes_are_sanitized(tmp_path, fake_radar, 
     report = json.loads(report_path.read_text())
     assert report["scanner"] == "vault-radar"
     assert len(report["findings"]) == count
-    assert all(set(finding) == {"path", "line", "status", "fingerprint"} for finding in report["findings"])
+    assert all(set(finding) == {"path", "line", "status"} for finding in report["findings"])
     assert SYNTHETIC not in report_path.read_text()
     assert "--disable-ui" in json.loads((tmp_path / "radar-arguments.json").read_text())
     assert report_path.stat().st_mode & 0o777 == 0o600
     if mode == "radar-052":
         assert all(finding["path"] == "application.yml" and finding["line"] == 3 for finding in report["findings"])
         assert all(type(finding["line"]) is int for finding in report["findings"])
+
+
+def test_radar_vendor_hashes_are_not_relabelled_as_credential_fingerprints(tmp_path, fake_radar):
+    target = tmp_path / "target"
+    target.mkdir()
+    result = run_gate(tmp_path, target, **fake_radar, RADAR_TEST_MODE="vendor-hashes")
+    assert result.returncode == 1
+    finding, = json.loads((tmp_path / "safe-report.json").read_text())["findings"]
+    assert finding == {"path": "application.yaml", "line": 3, "status": "RADAR_FINDING"}
+    assert run_gate(tmp_path, tmp_path, **fake_radar, RADAR_TEST_MODE="vendor-hashes").returncode == 1
 
 
 @pytest.mark.parametrize("field", ["metadata.start_line", "line", "line_number", "start_line"])

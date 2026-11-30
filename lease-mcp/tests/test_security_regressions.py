@@ -38,6 +38,9 @@ def record(value="synthetic-audit-only"):
     ("password: '1234'\n", "1234", None),
     ("password: 'true'\n", "true", None),
     (r"spring.datasource.password=audit\ with\ spaces" + "\n", "audit with spaces", "properties"),
+    ("spring.datasource.password audit-only\n", "audit-only", "properties"),
+    (r"spring.datasource.pass\word=audit-only" + "\n", "audit-only", "properties"),
+    (r"spring.datasource.pass\u0077ord : audit-only" + "\n", "audit-only", "properties"),
     (r"password: audit\u0023hash" + "\n", "audit#hash", "properties"),
     (r"password: audit\uD83D\uDE00" + "\n", "audit\U0001f600", "properties"),
     ("password=audit#literal\n", "audit#literal", "properties"),
@@ -117,6 +120,17 @@ def test_quarantine_preserves_unaffected_bytes_and_file_mode(tmp_path):
     assert result.fingerprint == compute_fingerprint("audit#hash")
     assert path.read_bytes() == b"header: same\r\npassword: ${DB_PASSWORD_QUARANTINED}\r\nfooter: same\r\n"
     assert stat.S_IMODE(path.stat().st_mode) == 0o640
+
+
+def test_properties_key_and_delimiter_semantics_survive_quarantine(tmp_path):
+    source = tmp_path / "application.properties"
+    source.write_text(r"spring.datasource.pass\word synthetic-only" + "\r\n")
+    client = MagicMock()
+    with patch("lease_mcp.server.get_vault_client", return_value=client):
+        result = quarantine_secret(str(source), 1)
+    assert result.fingerprint == compute_fingerprint("synthetic-only")
+    assert client.secrets.kv.v2.create_or_update_secret.call_args.kwargs["secret"]["credential"] == "synthetic-only"
+    assert source.read_bytes() == b"spring.datasource.pass\\word ${DB_PASSWORD_QUARANTINED}\r\n"
 
 
 def test_quarantine_rejects_repeat_and_wrong_line_before_vault(tmp_path):

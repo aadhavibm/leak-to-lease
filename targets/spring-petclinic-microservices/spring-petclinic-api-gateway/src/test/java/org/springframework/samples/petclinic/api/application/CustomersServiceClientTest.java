@@ -30,13 +30,24 @@ class CustomersServiceClientTest {
     }
 
     @ParameterizedTest
-    @ValueSource(ints = {400, 404, 429})
+    @ValueSource(ints = {400, 429})
     void preservesCustomerClientErrorStatus(int status) {
         CustomersServiceClient client = client(Mono.just(ClientResponse.create(HttpStatus.valueOf(status)).build()));
 
         assertThatThrownBy(() -> client.getOwner(1).block())
             .isInstanceOfSatisfying(ResponseStatusException.class,
                 error -> assertThat(error.getStatusCode().value()).isEqualTo(status));
+    }
+
+    @Test
+    void missingOwnerRemainsNotFoundRatherThanServiceUnavailable() {
+        CustomersServiceClient client = client(Mono.just(ClientResponse.create(HttpStatus.NOT_FOUND).build()));
+
+        assertThatThrownBy(() -> client.getOwner(99).block())
+            .isInstanceOfSatisfying(ResponseStatusException.class, error -> {
+                assertThat(error.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+                assertThat(error.getReason()).isEqualTo("Owner 99 not found");
+            });
     }
 
     @ParameterizedTest

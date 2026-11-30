@@ -25,6 +25,9 @@ diagnostic files outside the repository and still attempt resource cleanup.
 - Use fresh scanner metadata: approved absolute source path, current one-based
   line and compatible SHA-256 fingerprint when available. Never use historical
   line numbers or read a credential file into Bob.
+  The local parser's credential SHA-256 is compatible; Radar vendor hashes are
+  not, and the gate deliberately omits them. Do not copy a vendor finding ID
+  into `expected_fingerprint`.
 - Verify all seven MCP tools are attached. Missing tools or missing authentication
   are blockers, not reasons to simulate success.
 - Run the same approved gate before and after; record whether real Radar or the

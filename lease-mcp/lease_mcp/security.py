@@ -62,7 +62,7 @@ def validate_secret_value(value: str) -> str:
     return value
 
 
-def _decode_properties_value(value: str) -> str:
+def decode_properties_value(value: str) -> str:
     if (len(value) - len(value.rstrip("\\"))) % 2:
         raise ValueError("Continued properties credentials are not supported.")
 
@@ -79,6 +79,27 @@ def _decode_properties_value(value: str) -> str:
         return decoded.encode("utf-16-le", "surrogatepass").decode("utf-16-le")
     except UnicodeError:
         raise ValueError("Invalid properties Unicode escape.") from None
+
+
+def parse_properties_assignment(raw_line: str) -> tuple[str, str, str] | None:
+    """Return the decoded key, encoded value, and original assignment prefix."""
+    line = raw_line.rstrip("\r\n")
+    if not line.lstrip(" \t\f") or line.lstrip(" \t\f").startswith(("#", "!")):
+        return None
+    if (len(line) - len(line.rstrip("\\"))) % 2:
+        raise ValueError("Continued properties assignments are not supported.")
+    assignment = re.fullmatch(
+        r"(?P<prefix>[ \t\f]*(?P<key>(?:\\.|[^\\ \t\f:=])+)"
+        r"(?:[ \t\f]*[:=][ \t\f]*|[ \t\f]+))(?P<value>.*)",
+        line,
+    )
+    if assignment is None:
+        return None
+    return (
+        decode_properties_value(assignment["key"]),
+        assignment["value"],
+        assignment["prefix"],
+    )
 
 
 def _decode_shell_literal(value: str) -> str:
@@ -151,13 +172,21 @@ def parse_and_sanitize_text_line(
         quote = encoded[0] if encoded[0] in ("'", '"') and encoded[-1] == encoded[0] else ""
         return value, line[:value_start] + quote + placeholder + quote + line[value_end:] + ending
 
+    if format_hint == "properties":
+        properties = parse_properties_assignment(line)
+        if properties is None or not is_credential_key(properties[0]):
+            raise ValueError("The selected line is not a supported credential assignment.")
+        _, encoded, prefix = properties
+        value = validate_secret_value(decode_properties_value(encoded))
+        return value, prefix.rstrip(" \t\f") + " " + placeholder + ending
+
     assignment = re.match(r"^([ \t]*)([\w.-]+)[ \t]*([:=])[ \t]*(.*)$", line)
     if assignment is None or not is_credential_key(assignment.group(2)):
         raise ValueError("The selected line is not a supported credential assignment.")
     encoded = assignment.group(4)
     prefix = f"{assignment.group(1)}{assignment.group(2)}{assignment.group(3)} "
-    if format_hint == "properties" or (format_hint is None and assignment.group(3) == "="):
-        value = validate_secret_value(_decode_properties_value(encoded))
+    if format_hint is None and assignment.group(3) == "=":
+        value = validate_secret_value(decode_properties_value(encoded))
         return value, prefix + placeholder + ending
     try:
         if any(isinstance(token, (yaml.tokens.AnchorToken, yaml.tokens.AliasToken)) for token in yaml.scan(encoded)):

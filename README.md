@@ -58,15 +58,19 @@ Rotation requires an **accepted baseline** first. Only MySQL error **1045** coun
 - **Never lose the source.** Source bytes and file modes are preserved, concurrent changes are detected, and safe recovery metadata is kept if Vault storage succeeds but source replacement fails.
 - **Separate service roles.** Each service gets its own login; default DML grants cover `petclinic.*`, not isolated per-service tables. Schema and data are seeded as an explicit administrator step, not by the application's data users.
 - **Recover from expired leases.** Credentials are reacquired after a terminal lease state instead of retrying an operation that refuses the empty state.
+- **Retire old connections, including late arrivals.** Every borrow checks the physical connection's credential generation. A stale connection is evicted and reacquired within the original timeout budget; existing borrowed transactions can finish.
 - **Admin credentials stay out of services.** Generated administrative credentials are never passed to the Java service processes.
 - **Failures stay visible.** When cleanup fails, the original failure and the retained-log location are preserved.
 - **Startup bugs caught along the way:** Config Server's generic route could answer `/actuator/health` without being a health check, so its configuration endpoint is checked instead; the endpoint actually imported by the active profiles is validated; Eureka's case-sensitive `defaultZone` key is set explicitly; and the replay creates its own verification visit, because the bundled visit rows belong to other pets.
 
 ## Testing
 
-Fresh offline results: **296 Python tests passed (3 opt-in live tests skipped).** The unchanged application modules retain the separately recorded 92 Java and 5 Node timezone test results.
-
-The Java total: Gateway 22, Customers 16, Vets 1, Visits 1, GenAI 8, Config Server 1, Discovery 1, and shared Vault support 42 (including native lease scheduling and combined-profile Config Server import checks). Admin builds but has no tests.
+Fresh offline results: **321 Python tests passed (3 opt-in live tests skipped),
+97 Java tests passed, and 5 Node timezone cases passed.**
+The audit regressions include native properties key/delimiter
+semantics, scanner hash isolation, reset-to-quarantine quoting, late
+old-credential connection creation during rollover, and missing-owner 404s.
+Admin builds but has no tests.
 
 ```bash
 VAULT_ADDR=http://127.0.0.1:1 VAULT_TOKEN=offline-test-only \
@@ -87,11 +91,19 @@ lease-mcp/.venv/bin/python scripts/demo.py --allow-disposable-changes --integrat
 
 The third checks TLS/AppRole authentication, short maximum-TTL pool rollover, expired-lease readiness, and a Vault outage and recovery. It needs caller-owned TLS resources and a specific owned Vault PID, so a normal `pytest` run doesn't enable it.
 
-All three were also run separately against fresh resources. The latest TLS run used 45-second maximum database leases and 105 seconds of traffic: **193 successful operations per service**, three observed database users per pool, and no normal-rollover failures. During a **25-second Vault pause**, readiness and new work failed closed, then recovered without restarting any service. Both Python and C-extension MySQL clients also rejected untrusted certificates, wrong hostnames, and a peer without TLS before authentication. See the evidence for each test's execution status; a skipped test is never counted as passed.
+All three were also run separately against fresh resources after these fixes. The latest TLS run used 45-second maximum database leases and 105 seconds of traffic: **191 successful operations per service**, three observed database users per pool, and no normal-rollover failures. During a **25-second Vault pause**, readiness and new work failed closed, then recovered without restarting any service. Both Python and C-extension MySQL clients also rejected untrusted certificates and wrong hostnames; a separate protocol check verified rejection of a peer without TLS before authentication. See the evidence for each test's execution status; a skipped test is never counted as passed.
+
+The six-service replay also verified real customer and gateway missing-owner
+404 responses before and after rotation.
 
 ### Scanner gate
 
 `scripts/ci-vault-radar-gate.sh` uses the backend parser offline. If HCP scanner configuration is present, it requires real Vault Radar and never silently falls back. Exit 0 means no findings, 1 means findings, and 2 means a scan or configuration error. Reports contain locations, statuses, and optional fingerprints, never matched values.
+
+Only the local parser emits credential SHA-256 fingerprints. Radar's vendor
+hashes are omitted, not relabelled as compatible `expected_fingerprint` values.
+Single-line Java properties support whitespace delimiters and escaped keys;
+continued properties fail with exit 2 rather than being silently skipped.
 
 Safe empty-default references are distinguished from nonempty defaults. The intentional demo password stays a finding until a replay copy is sanitized. A clean scan is not proof of database rejection; that's what `prove_dead` is for.
 
@@ -133,6 +145,11 @@ lease-mcp/.venv/bin/python scripts/demo.py --allow-disposable-changes
 The `--allow-disposable-changes` flag approves new disposable schemas, Vault configuration, role creation, root rotation, and cleanup of that run's resources. It does **not** approve changes to an existing database.
 
 The replay copies the demo sources before quarantine, starts the six Java services, checks their database-backed routes, verifies service leases, rotates the root credential, and checks the application again. It removes its own containers and Java processes afterward. Failed runs keep private diagnostic logs outside the checkout and report cleanup failures explicitly.
+
+The optional reset tool shell-quotes its single README credential assignment,
+so supported literal quotes, spaces and backslashes survive later quarantine.
+Missing or ambiguous assignment markers stop reinjection before schema seeding.
+Empty values, control characters and references are rejected before Docker calls.
 
 On success, the output includes:
 

@@ -13,6 +13,8 @@ from unittest.mock import Mock
 import mysql.connector
 import pytest
 
+from lease_mcp.security import extract_and_sanitize_line
+
 
 ROOT = Path(__file__).resolve().parents[2]
 SYNTHETIC = 'synthetic-only-pass#with"quotes\\slash'
@@ -31,7 +33,7 @@ def reset_workspace(tmp_path):
     config.write_text("spring:\n  datasource:\n    username: root\n    password: ${DB_PASSWORD_QUARANTINED}\n")
     readme = tmp_path / "targets/spring-petclinic-microservices/README.md"
     readme.parent.mkdir(parents=True)
-    readme.write_text("Synthetic demo password: ${DB_PASSWORD_QUARANTINED}\n")
+    readme.write_text("docker run -e MYSQL_ROOT_PASSWORD=${DB_PASSWORD_QUARANTINED} -e MYSQL_DATABASE=petclinic mysql:8.4.5\n")
     sql_paths = []
     for service in ("customers", "vets", "visits"):
         directory = readme.parent / f"spring-petclinic-{service}-service/src/main/resources/db/mysql"
@@ -165,6 +167,43 @@ def test_reset_restores_dynamic_username_without_ambiguous_insertion(reset_works
     config.write_text(config.read_text().replace("username: root", "username: ${MYSQL_USERNAME}"))
     assert run_reset(reset_workspace).returncode == 0
     assert "username: root" in config.read_text()
+
+
+@pytest.mark.parametrize("quoted", ["{}", "'{}'", '"{}"'])
+@pytest.mark.parametrize("password", [
+    SYNTHETIC,
+    """synthetic 'single' "double" \\ slash $dollar `backtick` ; tail""",
+])
+def test_reset_credentials_round_trip_through_quarantine(reset_workspace, quoted, password):
+    config, readme = reset_workspace[1:3]
+    readme.write_text(readme.read_text().replace(
+        "${DB_PASSWORD_QUARANTINED}", quoted.format("${DB_PASSWORD_QUARANTINED}"),
+    ))
+    result = run_reset(reset_workspace, LEAK_DEMO_PASSWORD=password)
+    assert result.returncode == 0
+    assert extract_and_sanitize_line(config, 4) == password
+    assert extract_and_sanitize_line(readme, 1) == password
+
+
+@pytest.mark.parametrize("password", [
+    "synthetic\tunsupported", "synthetic\x7funsupported",
+    "${DB_PASSWORD_QUARANTINED}", "  ",
+])
+def test_reset_rejects_nonstatic_or_unsupported_literals_before_docker(reset_workspace, password):
+    assert run_reset(reset_workspace, LEAK_DEMO_PASSWORD=password).returncode == 1
+    assert not Path(reset_workspace[4]["DOCKER_ARGUMENTS"]).exists()
+    assert "${DB_PASSWORD_QUARANTINED}" in reset_workspace[1].read_text()
+    assert "${DB_PASSWORD_QUARANTINED}" in reset_workspace[2].read_text()
+
+
+def test_reset_rejects_unrecognized_readme_marker_before_seeding(reset_workspace):
+    readme = reset_workspace[2]
+    readme.write_text("Prose only: ${DB_PASSWORD_QUARANTINED}\n")
+    result = run_reset(reset_workspace)
+    assert result.returncode == 1
+    rows = [json.loads(line) for line in Path(reset_workspace[4]["DOCKER_ARGUMENTS"]).read_text().splitlines()]
+    assert len([row for row in rows if "exec" in row["args"]]) == 1
+    assert "${DB_PASSWORD_QUARANTINED}" in reset_workspace[1].read_text()
 
 
 def test_seed_only_does_not_read_or_modify_credential_sources(reset_workspace):

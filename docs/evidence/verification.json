@@ -1,18 +1,18 @@
 {
-  "generated_at_utc": "2026-11-30T16:02:57.697164+00:00",
+  "generated_at_utc": "2026-11-30T18:26:01.221674+00:00",
   "scope": "Current code including post-hackathon improvements; scoped prototype verification, not a bug-free guarantee",
   "python": {
-    "offline_passed": 296,
+    "offline_passed": 321,
     "default_opt_in_skips": 3,
     "separately_executed_live_tests": {
       "database_lifecycle": "passed",
       "actual_stdio_mcp": "passed",
       "tls_approle_pool_rollover_and_outage": "passed"
     },
-    "distinct_tests_passed_including_live": 299
+    "distinct_tests_passed_including_live": 324
   },
   "java": {
-    "total_passed": 92,
+    "total_passed": 97,
     "modules": {
       "spring-petclinic-api-gateway": {
         "tests": 22,
@@ -27,7 +27,7 @@
         "skipped": 0
       },
       "spring-petclinic-customers-service": {
-        "tests": 16,
+        "tests": 18,
         "failures": 0,
         "errors": 0,
         "skipped": 0
@@ -45,7 +45,7 @@
         "skipped": 0
       },
       "spring-petclinic-vault-support": {
-        "tests": 42,
+        "tests": 45,
         "failures": 0,
         "errors": 0,
         "skipped": 0
@@ -74,15 +74,16 @@
     "credential_after": "REJECTED",
     "mysql_error_after": 1045,
     "gateway_reads_and_visit_creation_before_and_after": "passed",
-    "resources": "New owned disposable resources only; cleaned afterward"
+    "resources": "New owned disposable resources only; cleaned afterward",
+    "actual_customer_and_gateway_missing_owner_404_before_after": "passed"
   },
   "native_lease_acceptance": {
     "max_ttl_seconds": 45,
     "traffic_seconds": 105,
     "successful_operations": {
-      "customers": 193,
-      "vets": 193,
-      "visits": 193
+      "customers": 191,
+      "vets": 191,
+      "visits": 191
     },
     "different_pool_users_per_role": {
       "customers": 3,
@@ -110,16 +111,16 @@
     "current_tree_evidence": false
   },
   "fresh_bob_service_orchestration": {
-    "status": "blocked",
-    "reason": "Invalid or expired API key before workflow calls",
-    "prior_successful_runs_are_historical": true
+    "status": "published_revision_retest_follows_this_backend_snapshot",
+    "previous_validated_revision": "3a4302e60142a0e053329db34a3057d0e37b7674",
+    "previous_result": "passed_after_private_key_renewal",
+    "current_results_location": "https://github.com/ibm-self-serve-assets/building-blocks/pull/264"
   },
   "packaging": "Wheel built and imported outside checkout",
   "notes": [
     "Host-suspended attempts were invalidated and rerun with idle sleep prevented.",
     "Optional paid GenAI provider calls were not made.",
     "Cached reads and already-borrowed transactions are not forcibly cancelled by lease expiry.",
-    "Java and Node source unchanged by this hardening; their results are retained from the recorded application verification.",
     "Tracked starting demo passwords and upstream GenAI examples/defaults intentionally remain scanner findings; final scans concern approved remediation copies, not a false-clean entire source tree."
   ],
   "destination_approval": {
@@ -160,5 +161,14 @@
       "case": "peer-without-tls-capability",
       "mysql_error": 2026
     }
-  ]
+  ],
+  "audit_regressions": {
+    "late_old_credential_physical_connection_retired": "passed",
+    "one_connection_acquisition_budget_across_rollovers": "passed",
+    "native_java_properties_whitespace_and_escaped_keys": "passed",
+    "vendor_hashes_not_relabelled_as_credential_sha256": "passed",
+    "shell_reset_quarantine_roundtrip": "passed",
+    "unsupported_reset_literals_rejected_before_docker": "passed",
+    "actual_customer_controller_missing_owner_404": "passed"
+  }
 }

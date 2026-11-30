@@ -21,6 +21,8 @@ python3 - "$MODE" <<'PY'
 import json
 import os
 from pathlib import Path
+import re
+import shlex
 import subprocess
 import sys
 
@@ -50,6 +52,14 @@ required = (
 ) + (() if seed_only else ("LEAK_DEMO_PASSWORD",))
 if any(not os.environ.get(key) for key in required):
     fail("Required password, container, disposable context or owner configuration is missing.")
+if not seed_only:
+    demo_password = os.environ["LEAK_DEMO_PASSWORD"]
+    if (
+        not demo_password.strip()
+        or any(ord(character) < 32 or ord(character) == 127 for character in demo_password)
+        or any(marker in demo_password for marker in ("${", "{{", "<QUARANTINED>", "$DB_PASSWORD_QUARANTINED"))
+    ):
+        fail("The demo credential must be a non-empty supported static literal.")
 
 context = os.environ["LEASE_MCP_DISPOSABLE_DOCKER_CONTEXT"]
 container = os.environ["MYSQL_CONTAINER_NAME"]
@@ -122,9 +132,6 @@ options = f'[client]\nuser=root\npassword="{escaped}"\n'
 docker("exec", "-i", container, "sh", "-c", mysql_script, input=options + "SELECT 1;\n")
 
 if not seed_only:
-    demo_password = os.environ["LEAK_DEMO_PASSWORD"]
-    if any(character in demo_password for character in "\r\n\0"):
-        fail("The demo credential cannot be encoded safely.")
     config = contents[config_path]
     lines = config.splitlines(keepends=True)
     password_lines = [index for index, line in enumerate(lines) if line.lstrip().startswith("password:")]
@@ -137,9 +144,13 @@ if not seed_only:
     index = password_lines[0]
     indent = lines[index][:len(lines[index]) - len(lines[index].lstrip())]
     lines[index] = f"{indent}password: {json.dumps(demo_password)} # Intentional fake for the demo.\n"
-    if "${DB_PASSWORD_QUARANTINED}" not in contents[readme_path]:
-        fail("The README quarantine marker is missing; refusing an ambiguous reinjection.")
-    readme = contents[readme_path].replace("${DB_PASSWORD_QUARANTINED}", demo_password)
+    readme, replacements = re.subn(
+        r"""(?<!\S)MYSQL_ROOT_PASSWORD=(?:'\$\{DB_PASSWORD_QUARANTINED\}'|"\$\{DB_PASSWORD_QUARANTINED\}"|\$\{DB_PASSWORD_QUARANTINED\})(?=\s|$|[;|&<>])""",
+        lambda match: "MYSQL_ROOT_PASSWORD=" + shlex.quote(demo_password),
+        contents[readme_path],
+    )
+    if replacements != 1:
+        fail("Expected one README credential assignment marker; refusing an ambiguous reinjection.")
 
 for path in sql_paths:
     docker("exec", "-i", container, "sh", "-c", mysql_script, input=options + contents[path])

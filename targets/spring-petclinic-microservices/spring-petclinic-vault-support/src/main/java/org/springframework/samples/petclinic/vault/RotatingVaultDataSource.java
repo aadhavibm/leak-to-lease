@@ -1,5 +1,7 @@
 package org.springframework.samples.petclinic.vault;
 
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.SQLTransientConnectionException;
@@ -9,15 +11,22 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.LongSupplier;
+import javax.sql.DataSource;
 
 import com.zaxxer.hikari.HikariDataSource;
 import com.zaxxer.hikari.HikariPoolMXBean;
+import com.zaxxer.hikari.pool.HikariPool;
 import com.zaxxer.hikari.util.Credentials;
+import com.zaxxer.hikari.util.DriverDataSource;
+import com.zaxxer.hikari.util.PropertyElf;
+import com.zaxxer.hikari.util.UtilityElf;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.InitializingBean;
 import org.springframework.boot.health.contributor.Health;
 import org.springframework.core.env.ConfigurableEnvironment;
+import org.springframework.jdbc.datasource.DelegatingDataSource;
+import org.springframework.jdbc.datasource.lookup.JndiDataSourceLookup;
 import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.cloud.vault.config.VaultProperties;
 import org.springframework.util.StringUtils;
@@ -43,6 +52,7 @@ public class RotatingVaultDataSource extends HikariDataSource
     private final SecretLeaseContainer leases;
     private final RequestedSecret requested;
     private final LongSupplier nanoTime;
+    private final LongSupplier acquisitionTime;
     private final AtomicBoolean maintaining = new AtomicBoolean();
     private final ScheduledExecutorService recovery = Executors.newSingleThreadScheduledExecutor(task -> {
         Thread thread = new Thread(task, "vault-database-pool-recovery");
@@ -53,7 +63,13 @@ public class RotatingVaultDataSource extends HikariDataSource
     private volatile long rolloverWindow;
     private volatile Lease currentLease;
     private volatile boolean initialized;
+    private long credentialGeneration;
+    private boolean trackingConnections;
     private AuthenticationEventMulticaster authenticationEvents;
+
+    private interface ConnectionGeneration {
+        long generation();
+    }
 
     RotatingVaultDataSource(VaultOperations operations, ConfigurableEnvironment environment, SessionManager sessionManager) {
         this(new SecretLeaseContainer(operations), RequestedSecret.rotating(
@@ -75,9 +91,15 @@ public class RotatingVaultDataSource extends HikariDataSource
     }
 
     RotatingVaultDataSource(SecretLeaseContainer leases, RequestedSecret requested, LongSupplier nanoTime) {
+        this(leases, requested, nanoTime, System::nanoTime);
+    }
+
+    RotatingVaultDataSource(SecretLeaseContainer leases, RequestedSecret requested, LongSupplier nanoTime,
+            LongSupplier acquisitionTime) {
         this.leases = leases;
         this.requested = requested;
         this.nanoTime = nanoTime;
+        this.acquisitionTime = acquisitionTime;
         if (requested.getMode() != RequestedSecret.Mode.ROTATE) {
             throw new IllegalStateException("Vault database secrets must use rotating lease metadata.");
         }
@@ -126,6 +148,7 @@ public class RotatingVaultDataSource extends HikariDataSource
                 return;
             }
             setCredentials(Credentials.of(user, secret));
+            credentialGeneration++;
             currentLease = event.getLease();
             extend(event.getLease().getLeaseDuration());
             HikariPoolMXBean pool = getHikariPoolMXBean();
@@ -190,15 +213,92 @@ public class RotatingVaultDataSource extends HikariDataSource
 
     @Override
     public Connection getConnection() throws SQLException {
-        if (!usable()) {
-            throw new SQLTransientConnectionException("No usable Vault database lease is available.");
+        long started = acquisitionTime.getAsLong();
+        long budget = TimeUnit.MILLISECONDS.toNanos(getConnectionTimeout());
+        synchronized (this) {
+            if (!usable()) {
+                throw new SQLTransientConnectionException("No usable Vault database lease is available.");
+            }
+            trackConnections();
         }
         Connection connection = super.getConnection();
-        if (!usable()) {
+        while (true) {
+            synchronized (this) {
+                if (usable() && connection.unwrap(ConnectionGeneration.class).generation() == credentialGeneration
+                        && acquisitionTime.getAsLong() - started < budget) {
+                    return connection;
+                }
+            }
+            // Eviction alone can miss physical logins still being created during rotation.
+            evictConnection(connection);
             connection.close();
-            throw new SQLTransientConnectionException("Vault database lease expired while obtaining a connection.");
+            synchronized (this) {
+                if (!usable()) {
+                    throw new SQLTransientConnectionException("No usable Vault database lease is available.");
+                }
+            }
+            long remaining = budget - (acquisitionTime.getAsLong() - started);
+            if (remaining <= 0) {
+                throw new SQLTransientConnectionException("Timed out acquiring a current Vault database connection.");
+            }
+            // Reuse the original deadline, not another full Hikari connection timeout.
+            connection = ((HikariPool) getHikariPoolMXBean())
+                .getConnection(TimeUnit.NANOSECONDS.toMillis(remaining));
         }
-        return connection;
+    }
+
+    private void trackConnections() {
+        if (trackingConnections) {
+            return;
+        }
+        validate();
+        DataSource delegate = getDataSource();
+        if (delegate == null && getDataSourceClassName() != null) {
+            delegate = UtilityElf.createInstance(getDataSourceClassName(), DataSource.class);
+            PropertyElf.setTargetFromProperties(delegate, getDataSourceProperties());
+        }
+        if (delegate == null && getJdbcUrl() != null) {
+            delegate = new DriverDataSource(getJdbcUrl(), getDriverClassName(), getDataSourceProperties(), null, null);
+        }
+        if (delegate == null) {
+            delegate = new JndiDataSourceLookup().getDataSource(getDataSourceJNDI());
+        }
+        setDataSource(new DelegatingDataSource(delegate) {
+            @Override
+            public Connection getConnection() throws SQLException {
+                Credentials credentials;
+                long generation;
+                synchronized (RotatingVaultDataSource.this) {
+                    credentials = getCredentials();
+                    generation = credentialGeneration;
+                }
+                Connection physical = super.getConnection(credentials.getUsername(), credentials.getPassword());
+                return (Connection) Proxy.newProxyInstance(RotatingVaultDataSource.class.getClassLoader(),
+                    new Class<?>[] {Connection.class, ConnectionGeneration.class}, (proxy, method, args) -> {
+                        if (method.getDeclaringClass() == ConnectionGeneration.class) {
+                            return generation;
+                        }
+                        if (method.getName().equals("equals")) {
+                            return proxy == args[0];
+                        }
+                        if (method.getName().equals("hashCode")) {
+                            return System.identityHashCode(proxy);
+                        }
+                        try {
+                            return method.invoke(physical, args);
+                        } catch (InvocationTargetException error) {
+                            throw error.getCause();
+                        }
+                    });
+            }
+
+            @Override
+            public Connection getConnection(String username, String password) throws SQLException {
+                // Snapshot credentials and generation together, not Hikari's earlier credential read.
+                return getConnection();
+            }
+        });
+        trackingConnections = true;
     }
 
     @Override

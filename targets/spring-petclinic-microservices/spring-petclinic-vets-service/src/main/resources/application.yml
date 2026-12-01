@@ -14,15 +14,12 @@ spring:
         enabled: false
         backend: database
         role: vets
+  cache:
+    cache-names: vets
 petclinic:
   vault:
     database:
       enabled: true
-  cache:
-    cache-names: vets
-  profiles:
-    active: production
-
 ---
 spring:
   config:

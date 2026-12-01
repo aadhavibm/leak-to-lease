@@ -52,6 +52,25 @@ def is_credential_key(key: str) -> bool:
     ))
 
 
+def credential_format(source_path: str | Path) -> str | None:
+    path = Path(source_path)
+    if path.name.lower() == ".env":
+        return "shell"
+    return {
+        ".yml": "yaml", ".yaml": "yaml", ".properties": "properties", ".conf": "properties",
+        ".sh": "shell", ".env": "shell", ".md": "shell", ".markdown": "shell",
+    }.get(path.suffix.lower())
+
+
+def shell_credential_assignments(line: str) -> list[re.Match[str]]:
+    return [
+        match for match in re.finditer(
+            r"""(?<!\S)(?:--env=|-e)?(?P<quote>['"]?)(?P<key>[A-Za-z_][A-Za-z0-9_]*)=""", line,
+        )
+        if is_credential_key(match["key"])
+    ]
+
+
 def validate_secret_value(value: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValueError("Credential must be a non-empty string.")
@@ -150,27 +169,26 @@ def parse_and_sanitize_text_line(
         format_hint is None and bool(re.search(r"(?:^|\s)(?:export|docker|--env|-e)(?:\s|$)", line))
     )
     if shell_line:
-        assignments = [
-            match for match in re.finditer(r"(?<!\S)([A-Za-z_][A-Za-z0-9_]*)=", line)
-            if is_credential_key(match.group(1))
-        ]
+        assignments = shell_credential_assignments(line)
         if len(assignments) != 1:
             raise ValueError("Expected exactly one literal credential assignment on the line.")
         assignment = assignments[0]
         value_start = assignment.end()
+        argument_quote = assignment["quote"]
         token = re.match(
             r"""(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\[^\r\n]|[^\s'"\\;|&<>])+""",
-            line[value_start:],
+            argument_quote + line[value_start:],
         )
         if token is None:
             raise ValueError("Unsupported shell credential quoting.")
-        value_end = value_start + token.end()
+        value_end = value_start + token.end() - len(argument_quote)
         if value_end < len(line) and line[value_end] not in " \t;|&<>":
             raise ValueError("Unsupported shell credential quoting.")
         encoded = token.group()
         value = _decode_shell_literal(encoded)
         quote = encoded[0] if encoded[0] in ("'", '"') and encoded[-1] == encoded[0] else ""
-        return value, line[:value_start] + quote + placeholder + quote + line[value_end:] + ending
+        replacement = placeholder + argument_quote if argument_quote else quote + placeholder + quote
+        return value, line[:value_start] + replacement + line[value_end:] + ending
 
     if format_hint == "properties":
         properties = parse_properties_assignment(line)
@@ -228,15 +246,9 @@ def prepare_secret_line(
     lines = content.splitlines(keepends=True)
     if isinstance(line_number, bool) or not isinstance(line_number, int) or not 1 <= line_number <= len(lines):
         raise ValueError("Credential line number is out of bounds.")
-    format_hint = {
-        ".yml": "yaml", ".yaml": "yaml", ".properties": "properties",
-        ".sh": "shell", ".env": "shell",
-    }.get(path.suffix)
-    if path.name == ".env":
-        format_hint = "shell"
     try:
         value, replacement = parse_and_sanitize_text_line(
-            lines[line_number - 1].decode("utf-8"), placeholder, format_hint=format_hint,
+            lines[line_number - 1].decode("utf-8"), placeholder, format_hint=credential_format(path),
         )
     except UnicodeError:
         raise ValueError("Credential source must be UTF-8 text.") from None

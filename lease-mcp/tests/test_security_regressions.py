@@ -48,6 +48,10 @@ def record(value="synthetic-audit-only"):
     ("export MYSQL_ROOT_PASSWORD='audit$HOME'\n", "audit$HOME", None),
     (r"export MYSQL_ROOT_PASSWORD=audit\$literal" + "\n", "audit$literal", None),
     ('docker run -e MYSQL_ROOT_PASSWORD="audit\\\"quote" -e MYSQL_DATABASE=petclinic\n', 'audit"quote', None),
+    (r'docker run -e "MYSQL_ROOT_PASSWORD=audit\$literal" mysql' + "\n", "audit$literal", "shell"),
+    (r"docker run --env='MYSQL_ROOT_PASSWORD=audit$literal' mysql" + "\n", "audit$literal", "shell"),
+    (r'docker run --env="MYSQL_ROOT_PASSWORD=audit\"quote\\slash" mysql' + "\n", 'audit"quote\\slash', "shell"),
+    ("""docker run -e 'MYSQL_ROOT_PASSWORD=audit'"suffix" mysql\n""", "auditsuffix", "shell"),
 ])
 def test_supported_formats_extract_exact_value(line, expected, hint):
     value, sanitized = parse_and_sanitize_text_line(line, format_hint=hint)

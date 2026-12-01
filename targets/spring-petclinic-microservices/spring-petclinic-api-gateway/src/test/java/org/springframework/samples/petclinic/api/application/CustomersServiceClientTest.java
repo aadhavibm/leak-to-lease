@@ -1,15 +1,20 @@
 package org.springframework.samples.petclinic.api.application;
 
 import java.net.ConnectException;
+import java.time.Duration;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.reactive.function.client.ClientResponse;
 import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.server.ResponseStatusException;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.Flux;
+import reactor.test.StepVerifier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -72,6 +77,26 @@ class CustomersServiceClientTest {
     void rejectsInvalidSuccessResponse() {
         assertServiceUnavailable(client(Mono.just(ClientResponse.create(HttpStatus.OK)
             .header("Content-Type", "application/json").body("not JSON").build())));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void stalledResponseOrBodyTimesOutAndCancelsTheRequest(boolean stallsInBody) {
+        AtomicBoolean cancelled = new AtomicBoolean();
+        CustomersServiceClient client = client(stallsInBody
+            ? Mono.just(ClientResponse.create(HttpStatus.OK).header("Content-Type", "application/json")
+                .body(Flux.<DataBuffer>never().doOnCancel(() -> cancelled.set(true))).build())
+            : Mono.<ClientResponse>never().doOnCancel(() -> cancelled.set(true)));
+
+        StepVerifier.withVirtualTime(() -> client.getOwner(1))
+            .expectSubscription()
+            .expectNoEvent(Duration.ofSeconds(9))
+            .thenAwait(Duration.ofSeconds(1))
+            .expectErrorSatisfies(error -> assertThat(error)
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                    response -> assertThat(response.getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE)))
+            .verify(Duration.ofSeconds(1));
+        assertThat(cancelled).isTrue();
     }
 
     private CustomersServiceClient client(Mono<ClientResponse> response) {

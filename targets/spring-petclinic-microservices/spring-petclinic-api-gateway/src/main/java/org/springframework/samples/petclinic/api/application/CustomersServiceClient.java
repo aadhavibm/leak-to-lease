@@ -15,6 +15,8 @@
  */
 package org.springframework.samples.petclinic.api.application;
 
+import java.time.Duration;
+
 import org.springframework.http.HttpStatus;
 import org.springframework.samples.petclinic.api.dto.OwnerDetails;
 import org.springframework.stereotype.Component;
@@ -40,6 +42,7 @@ public class CustomersServiceClient {
             .uri("http://customers-service/owners/{ownerId}", ownerId)
             .retrieve()
             .bodyToMono(OwnerDetails.class)
+            .timeout(Duration.ofSeconds(10))
             .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
                 "Customers service returned no owner data.")))
             .onErrorMap(error -> {

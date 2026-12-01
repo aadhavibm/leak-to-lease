@@ -114,6 +114,26 @@ class RotatingVaultDataSourceTest {
     }
 
     @Test
+    void nativeExpiryOnAnotherThreadIsNotHiddenByProactiveRotation() {
+        doAnswer(invocation -> {
+            create("first", "user-one", "synthetic-one", 30);
+            return null;
+        }).when(container).start();
+        source.afterPropertiesSet();
+        time.addAndGet(Duration.ofSeconds(26).toNanos());
+        doAnswer(invocation -> {
+            Thread nativeExpiry = new Thread(() ->
+                source.onLeaseEvent(new SecretLeaseExpiredEvent(requested, lease("first", 30))));
+            nativeExpiry.start();
+            nativeExpiry.join(1000);
+            assertThat(nativeExpiry.isAlive()).isFalse();
+            return null;
+        }).when(container).rotate(requested);
+        source.maintainLease();
+        assertThat(source.leaseHealth().getStatus()).isEqualTo(Status.DOWN);
+    }
+
+    @Test
     void failedReacquisitionDoesNotInventValidityAndRecoveryNeedsNoRestart() {
         doAnswer(invocation -> {
             create("first", "user-one", "synthetic-one", 30);

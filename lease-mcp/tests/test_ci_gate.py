@@ -11,6 +11,8 @@ import sys
 
 import pytest
 
+from lease_mcp.security import compute_fingerprint, prepare_secret_line, sanitize_secret_line
+
 
 GATE = Path(__file__).resolve().parents[2] / "scripts/ci-vault-radar-gate.sh"
 SYNTHETIC = "synthetic-only-credential#tail"
@@ -88,24 +90,95 @@ def test_local_clean_and_placeholders(tmp_path, content, suffix):
 
 
 @pytest.mark.parametrize("suffix", [".md", ".markdown"])
-def test_markdown_docker_password_is_found_with_the_backend_fingerprint(tmp_path, suffix):
+@pytest.mark.parametrize("option", ["-e ", "--env ", "--env=", "-e"])
+def test_markdown_docker_password_is_found_with_the_backend_fingerprint(tmp_path, suffix, option):
     target = tmp_path / ("README" + suffix)
-    target.write_text(f"# Demo\n```sh\ndocker run -e MYSQL_ROOT_PASSWORD='{SYNTHETIC}' mysql:8.4.5\n```\n")
+    target.write_text(f"# Demo\n```sh\ndocker run {option}MYSQL_ROOT_PASSWORD='{SYNTHETIC}' mysql:8.4.5\n```\n")
     assert run_gate(tmp_path, tmp_path).returncode == 1
     finding, = json.loads((tmp_path / "safe-report.json").read_text())["findings"]
     assert finding["path"] == str(target)
     assert finding["line"] == 3
     assert finding["status"] == "UNQUARANTINED_STATIC_SECRET"
     assert finding["fingerprint"] == "sha256:" + hashlib.sha256(SYNTHETIC.encode()).hexdigest()
+    snapshot = prepare_secret_line(target, finding["line"])
+    assert compute_fingerprint(snapshot.raw_secret) == finding["fingerprint"]
+    sanitize_secret_line(target, finding["line"])
+    assert run_gate(tmp_path, target).returncode == 0
 
 
 @pytest.mark.parametrize("reference", [
     "${MYSQL_ROOT_PASSWORD}", '"${MYSQL_ROOT_PASSWORD}"',
     "${MYSQL_ROOT_PASSWORD:-}", "$MYSQL_ROOT_PASSWORD",
 ])
-def test_markdown_shell_references_are_not_static_passwords(tmp_path, reference):
+@pytest.mark.parametrize("option", ["-e ", "--env=", "-e"])
+def test_markdown_shell_references_are_not_static_passwords(tmp_path, reference, option):
     target = tmp_path / "README.md"
-    target.write_text(f"docker run -e MYSQL_ROOT_PASSWORD={reference} mysql:8.4.5\n")
+    target.write_text(f"docker run {option}MYSQL_ROOT_PASSWORD={reference} mysql:8.4.5\n")
+    assert run_gate(tmp_path, target).returncode == 0
+
+
+@pytest.mark.parametrize("suffix", [".md", ".sh", ".env"])
+@pytest.mark.parametrize("option", ["-e ", "--env ", "--env=", "-e"])
+@pytest.mark.parametrize("quote", ["'", '"'])
+def test_whole_quoted_docker_arguments_share_scan_and_quarantine_bytes(tmp_path, suffix, option, quote):
+    target = tmp_path / ("docker-command" + suffix)
+    target.write_text(f"docker run {option}{quote}MYSQL_ROOT_PASSWORD={SYNTHETIC} with spaces{quote} mysql\n")
+    assert run_gate(tmp_path, tmp_path).returncode == 1
+    finding, = json.loads((tmp_path / "safe-report.json").read_text())["findings"]
+    snapshot = prepare_secret_line(target, finding["line"])
+    assert snapshot.raw_secret == SYNTHETIC + " with spaces"
+    assert finding["fingerprint"] == compute_fingerprint(snapshot.raw_secret)
+    sanitize_secret_line(target, finding["line"])
+    assert target.read_text() == (
+        f"docker run {option}{quote}MYSQL_ROOT_PASSWORD=${{DB_PASSWORD_QUARANTINED}}{quote} mysql\n"
+    )
+    assert run_gate(tmp_path, tmp_path).returncode == 0
+
+
+@pytest.mark.parametrize("option", ["-e ", "--env="])
+@pytest.mark.parametrize("quote", ["'", '"'])
+@pytest.mark.parametrize("reference", ["${MYSQL_ROOT_PASSWORD}", "$MYSQL_ROOT_PASSWORD", "${MYSQL_ROOT_PASSWORD:-}"])
+def test_whole_quoted_docker_references_are_clean(tmp_path, option, quote, reference):
+    target = tmp_path / "README.md"
+    target.write_text(f"docker run {option}{quote}MYSQL_ROOT_PASSWORD={reference}{quote} mysql\n")
+    assert run_gate(tmp_path, target).returncode == 0
+
+
+@pytest.mark.parametrize("encoded", [
+    '"MYSQL_ROOT_PASSWORD=unterminated',
+    "'MYSQL_ROOT_PASSWORD=unterminated",
+    '"MYSQL_ROOT_PASSWORD=${PASSWORD:-static-default}"',
+    '"MYSQL_ROOT_PASSWORD=${PASSWORD}"static-suffix',
+    '"MYSQL_ROOT_PASSWORD=$(not-executed)"',
+])
+def test_unsupported_quoted_docker_values_are_findings(tmp_path, encoded):
+    target = tmp_path / "README.md"
+    target.write_text(f"docker run --env={encoded} mysql\n")
+    assert run_gate(tmp_path, target).returncode == 1
+    finding, = json.loads((tmp_path / "safe-report.json").read_text())["findings"]
+    assert finding["status"] == "UNSUPPORTED_CREDENTIAL_VALUE"
+    assert "fingerprint" not in finding
+
+
+@pytest.mark.parametrize("entry", [
+    f"MYSQL_ROOT_PASSWORD={SYNTHETIC}",
+    f"'MYSQL_ROOT_PASSWORD={SYNTHETIC}'",
+    "MYSQL_ROOT_PASSWORD=${PASSWORD:-static-default}",
+])
+def test_compose_environment_list_credentials_are_not_reported_clean(tmp_path, entry):
+    target = tmp_path / "compose.yml"
+    target.write_text(f"services:\n  mysql:\n    environment:\n      - {entry}\n")
+    assert run_gate(tmp_path, tmp_path).returncode == 1
+    finding, = json.loads((tmp_path / "safe-report.json").read_text())["findings"]
+    assert finding["line"] == 4
+    assert finding["status"] == "UNSUPPORTED_CREDENTIAL_VALUE"
+    assert "fingerprint" not in finding
+
+
+def test_compose_environment_list_references_and_noncredentials_remain_clean(tmp_path):
+    target = tmp_path / "compose.yml"
+    target.write_text("environment:\n  - MYSQL_ROOT_PASSWORD=${PASSWORD:-}\n"
+                      "  - MYSQL_ROOT_PASSWORD\n  - MYSQL_DATABASE=petclinic\n")
     assert run_gate(tmp_path, target).returncode == 0
 
 
@@ -184,6 +257,8 @@ def test_continued_properties_fail_closed(tmp_path, content):
     (r'password: "literal\u0023hash" # comment' + "\n", ".yaml", "literal#hash"),
     ("password=literal#hash #Java-value\n", ".properties", "literal#hash #Java-value"),
     (r"password: literal\u0023hash" + "\n", ".properties", "literal#hash"),
+    ("password: literal#hash #Java-value\n", ".conf", "literal#hash #Java-value"),
+    ('PASSWORD="literal # hash"\n', ".ENV", "literal # hash"),
 ])
 def test_local_fingerprint_uses_backend_format_semantics(tmp_path, content, suffix, decoded):
     target = tmp_path / ("application" + suffix)
@@ -191,6 +266,20 @@ def test_local_fingerprint_uses_backend_format_semantics(tmp_path, content, suff
     assert run_gate(tmp_path, target).returncode == 1
     finding = json.loads((tmp_path / "safe-report.json").read_text())["findings"][0]
     assert finding["fingerprint"] == "sha256:" + hashlib.sha256(decoded.encode()).hexdigest()
+    assert compute_fingerprint(prepare_secret_line(target, finding["line"]).raw_secret) == finding["fingerprint"]
+    sanitize_secret_line(target, finding["line"])
+    assert run_gate(tmp_path, target).returncode == 0
+
+
+@pytest.mark.parametrize("filename", [".env", ".ENV"])
+def test_directory_env_dotfiles_share_quarantine_format_selection(tmp_path, filename):
+    target = tmp_path / filename
+    target.write_text('PASSWORD="literal # hash"\n')
+    assert run_gate(tmp_path, tmp_path).returncode == 1
+    finding, = json.loads((tmp_path / "safe-report.json").read_text())["findings"]
+    assert finding["fingerprint"] == compute_fingerprint(prepare_secret_line(target, finding["line"]).raw_secret)
+    sanitize_secret_line(target, finding["line"])
+    assert run_gate(tmp_path, tmp_path).returncode == 0
 
 
 def test_local_directory_handles_newline_paths_and_nested_yaml(tmp_path):
@@ -298,7 +387,11 @@ def test_radar_supported_real_output_shapes_are_sanitized(tmp_path, fake_radar, 
     assert len(report["findings"]) == count
     assert all(set(finding) == {"path", "line", "status"} for finding in report["findings"])
     assert SYNTHETIC not in report_path.read_text()
-    assert "--disable-ui" in json.loads((tmp_path / "radar-arguments.json").read_text())
+    arguments = json.loads((tmp_path / "radar-arguments.json").read_text())
+    assert "--disable-ui" in arguments
+    assert "--skip-activeness" in arguments
+    assert "Activeness: skipped" in result.stdout
+    assert "detection does not prove credential validity" in result.stdout
     assert report_path.stat().st_mode & 0o777 == 0o600
     if mode == "radar-052":
         assert all(finding["path"] == "application.yml" and finding["line"] == 3 for finding in report["findings"])

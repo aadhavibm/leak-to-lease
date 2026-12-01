@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 import java.time.LocalDate;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.http.MediaType;
 import org.springframework.samples.petclinic.visits.model.Visit;
 import org.springframework.samples.petclinic.visits.model.VisitRepository;
 import org.springframework.test.context.ActiveProfiles;
@@ -12,8 +13,12 @@ import org.springframework.test.web.servlet.MockMvc;
 
 
 import static java.util.Arrays.asList;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -26,6 +31,33 @@ class VisitResourceTest {
 
     @MockitoBean
     VisitRepository visitRepository;
+
+    @Test
+    void rejectsSuppliedVisitIdBeforeItCanOverwriteHistory() throws Exception {
+        mvc.perform(post("/owners/1/pets/111/visits").contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"id":1,"date":"2024-02-29","description":"replacement","petId":222}
+                    """))
+            .andExpect(status().isBadRequest());
+        verifyNoInteractions(visitRepository);
+    }
+
+    @Test
+    void createsVisitWithoutIdUsingTheRoutePet() throws Exception {
+        given(visitRepository.save(any(Visit.class))).willAnswer(invocation -> {
+            Visit visit = invocation.getArgument(0);
+            assertThat(visit.getId()).isNull();
+            visit.setId(42);
+            return visit;
+        });
+        mvc.perform(post("/owners/1/pets/111/visits").contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"date":"2024-02-29","description":"new visit","petId":222}
+                    """))
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$.id").value(42))
+            .andExpect(jsonPath("$.petId").value(111));
+    }
 
     @Test
     void shouldFetchVisits() throws Exception {

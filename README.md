@@ -65,11 +65,16 @@ Rotation requires an **accepted baseline** first. Only MySQL error **1045** coun
 
 ## Testing
 
-Fresh offline results: **321 Python tests passed (3 opt-in live tests skipped),
-97 Java tests passed, and 5 Node timezone cases passed.**
+Fresh offline results: **388 Python tests passed (3 opt-in live tests skipped),
+108 Java tests passed, and 5 Node timezone cases passed.**
 The audit regressions include native properties key/delimiter
 semantics, scanner hash isolation, reset-to-quarantine quoting, late
 old-credential connection creation during rollover, and missing-owner 404s.
+Readiness fixes also cover attached Docker environment flags, Compose list
+findings, scanner/quarantine fingerprint agreement, failed proactive rotation,
+bounded Customers reads and rejection of visit IDs on creation. Whole-argument
+Docker quoting, detection-only Radar invocation, and Vets cache/profile isolation
+have focused regressions.
 Admin builds but has no tests.
 
 ```bash
@@ -91,23 +96,55 @@ lease-mcp/.venv/bin/python scripts/demo.py --allow-disposable-changes --integrat
 
 The third checks TLS/AppRole authentication, short maximum-TTL pool rollover, expired-lease readiness, and a Vault outage and recovery. It needs caller-owned TLS resources and a specific owned Vault PID, so a normal `pytest` run doesn't enable it.
 
-All three were also run separately against fresh resources after these fixes. The latest TLS run used 45-second maximum database leases and 105 seconds of traffic: **191 successful operations per service**, three observed database users per pool, and no normal-rollover failures. During a **25-second Vault pause**, readiness and new work failed closed, then recovered without restarting any service. Both Python and C-extension MySQL clients also rejected untrusted certificates and wrong hostnames; a separate protocol check verified rejection of a peer without TLS before authentication. See the evidence for each test's execution status; a skipped test is never counted as passed.
+All three were rerun separately against fresh owned resources after the readiness
+fixes above, together with the complete six-service replay. The TLS run used
+45-second maximum database leases and 105 seconds of traffic:
+**197 successful operations per service**, three observed database users per pool,
+and no normal-rollover failures. During a
+**25-second Vault pause**, readiness and new work failed closed, then recovered
+without restarting any service. These are backend acceptance results, not a
+claim that Bob orchestrated this revision; that requires a separate complete run
+against its exact published pin.
 
-The six-service replay also verified real customer and gateway missing-owner
+In the earlier baseline, both Python and C-extension MySQL clients also
+rejected untrusted certificates and wrong hostnames; a separate protocol check
+verified rejection of a peer without TLS before authentication. Those historical
+transport probes do not validate subsequent source edits. A skipped test is
+never counted as passed.
+
+The baseline six-service replay also verified real customer and gateway missing-owner
 404 responses before and after rotation.
 
 ### Scanner gate
 
 `scripts/ci-vault-radar-gate.sh` uses the backend parser offline. If HCP scanner configuration is present, it requires real Vault Radar and never silently falls back. Exit 0 means no findings, 1 means findings, and 2 means a scan or configuration error. Reports contain locations, statuses, and optional fingerprints, never matched values.
 
+The Radar gate always passes `--skip-activeness` and prints `Activeness: skipped`.
+It detects values without probing the services associated with findings; detection
+does not prove that a credential works. Any active scanner probe needs separate
+operator approval outside this gate. The approved MySQL `prove_dead` baseline and
+post-rotation probe establish acceptance/rejection independently.
+
 Only the local parser emits credential SHA-256 fingerprints. Radar's vendor
 hashes are omitted, not relabelled as compatible `expected_fingerprint` values.
 Single-line Java properties support whitespace delimiters and escaped keys;
 continued properties fail with exit 2 rather than being silently skipped.
+Scanner and quarantine format selection is shared and case-insensitive, including
+`.conf` properties and `.env` files.
 
 Safe empty-default references are distinguished from nonempty defaults. The intentional demo password stays a finding until a replay copy is sanitized. A clean scan is not proof of database rejection; that's what `prove_dead` is for.
 
-The local fallback scans YAML, properties, `.conf` and `.env` files, plus credential assignments in `docker`/`export` command lines in Markdown. It does not scan arbitrary prose, images, audio, video or Git history. Use a broader approved scanner for those surfaces; a local result is not a Radar cloud result.
+The local fallback scans YAML, properties, `.conf`, `.env` and `.sh` files, plus credential assignments in `docker`/`export` command lines in Markdown. It does not scan arbitrary prose, images, audio, video or Git history. Use a broader approved scanner for those surfaces; a local result is not a Radar cloud result.
+
+Docker `-e KEY=...`, `--env KEY=...`, `-eKEY=...` and `--env=KEY=...`
+assignments support scanning and reference quarantine, including whole-argument
+single/double quoting such as `-e "KEY=..."` and `--env='KEY=...'`.
+Scanner and quarantine decode the same literal bytes without executing commands;
+unsupported credential expressions remain findings, not clean results. YAML/Compose
+environment-list credentials are reported as `UNSUPPORTED_CREDENTIAL_VALUE`
+findings, never as clean; automatic quarantine of these list entries is not
+supported. They require a separately reviewed remediation, not a bypass of the
+scan gate.
 
 Scanning the tracked demo tree intentionally reports its two starting password locations and upstream GenAI example/default values. Do not expect that entire tree to be clean or suppress those findings. Run before/after checks on the explicitly approved remediation copies; unrelated findings remain unresolved.
 
@@ -188,6 +225,12 @@ Leak to Lease is being turned into an IBM Bob skill.
 ## Validation scope
 
 This is a prototype on the documented MySQL/Vault setup, not a load-tested or arbitrary-database system. The recorded lease-expiry readiness checks belong to the TLS/AppRole acceptance configuration; the normal replay checks overall service health. Cached responses and transactions borrowed before expiry are not forcibly cancelled.
+
+Vets caching is enabled outside the `test` profile, with cache names under
+`spring.cache`; `petclinic.vault` configures only the managed Vault pool.
+The `production` profile is never activated implicitly by enabling caching:
+operators must explicitly select it and satisfy its TLS/workload-authentication
+requirements. Lease-traffic probes must disable caching to prove new SQL work.
 
 ## Credits
 

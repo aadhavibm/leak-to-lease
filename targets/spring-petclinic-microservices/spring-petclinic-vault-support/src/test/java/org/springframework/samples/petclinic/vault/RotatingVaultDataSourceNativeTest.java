@@ -8,6 +8,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -34,6 +35,57 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 class RotatingVaultDataSourceNativeTest {
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void failedProactiveRotationRetainsOnlyTheOriginalTtlThenRecovers(boolean throwOnRead) throws Exception {
+        String path = "database/creds/customers";
+        AtomicInteger reads = new AtomicInteger();
+        AtomicLong time = new AtomicLong(1000);
+        AtomicBoolean restored = new AtomicBoolean();
+        VaultOperations operations = mock(VaultOperations.class);
+        when(operations.read(path)).thenAnswer(invocation -> {
+            if (reads.incrementAndGet() == 1) {
+                return credentials("first", "FIRSTUSER", "synthetic-first", 30);
+            }
+            if (restored.get()) {
+                return credentials("recovered", "SECONDUSER", "synthetic-second", 30);
+            }
+            if (throwOnRead) {
+                throw new IllegalStateException("Synthetic credential endpoint unavailable");
+            }
+            return null;
+        });
+        SecretLeaseContainer container = new SecretLeaseContainer(operations);
+        RequestedSecret requested = RequestedSecret.rotating(path);
+        String url = "jdbc:hsqldb:mem:" + UUID.randomUUID();
+        try (var admin = DriverManager.getConnection(url, "SA", "");
+                var sql = admin.createStatement();
+                var source = new RotatingVaultDataSource(container, requested, time::get)) {
+            sql.execute("CREATE USER FIRSTUSER PASSWORD 'synthetic-first' ADMIN");
+            sql.execute("CREATE USER SECONDUSER PASSWORD 'synthetic-second' ADMIN");
+            source.setJdbcUrl(url);
+            source.setMinimumIdle(0);
+            source.afterPropertiesSet();
+            time.addAndGet(Duration.ofSeconds(26).toNanos());
+            source.maintainLease();
+            assertThat(reads.get()).isGreaterThanOrEqualTo(2);
+            assertThat(source.leaseHealth().getStatus()).isEqualTo(Status.UP);
+            try (var connection = source.getConnection(); var query = connection.createStatement();
+                    var result = query.executeQuery("VALUES CURRENT_USER")) {
+                assertThat(result.next()).isTrue();
+                assertThat(result.getString(1)).isEqualTo("FIRSTUSER");
+            }
+            time.addAndGet(Duration.ofSeconds(4).toNanos());
+            assertUnavailable(source);
+            source.maintainLease();
+            assertUnavailable(source);
+            restored.set(true);
+            source.maintainLease();
+            assertThat(source.leaseHealth().getStatus()).isEqualTo(Status.UP);
+            assertThat(source.getUsername()).isEqualTo("SECONDUSER");
+        }
+    }
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})

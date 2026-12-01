@@ -1,11 +1,33 @@
 # Verification evidence
 
-[verification.json](verification.json) records the current test counts and
-scoped live checks. It contains no credentials, machine names or absolute local
+[verification.json](verification.json) records the published baseline's test counts
+and scoped live checks, before the readiness fixes described below. It contains
+no credentials, machine names or absolute local
 paths. It distinguishes an executed check from an external prerequisite that
 was unavailable.
 
-## Current checks
+## Readiness-fix revalidation
+
+- 388 offline Python tests passed; three opt-in live tests were skipped.
+- Maven verify built the ten-project reactor and passed 108 Java tests.
+- Five Node timezone cases passed.
+- New regressions first failed against the published baseline, then passed for
+  Docker attached flags, Compose environment-list findings, shared format/
+  fingerprint semantics, failed proactive rotation, stalled Customers response/
+  body cancellation and rejection of caller-supplied visit IDs. Additional cases
+  cover whole-argument Docker quoting, safe references, unsupported expressions,
+  detection-only Radar invocation, and Vets caching without implicit production.
+- All three live tests and the six-service replay were rerun on fresh owned
+  resources after these edits. TLS/AppRole traffic completed 197 operations per
+  service across 105 seconds and 45-second maximum leases, with three pool users
+  per role and zero normal-rollover failures. Expiry refusal, outage recovery
+  without restart, application work after rotation and MySQL `1045` proof passed.
+- Authenticated Bob no-tool preflight passed. Complete Bob orchestration must be
+  rerun against the exact published pin; preflight alone is not workflow evidence.
+- Authenticated Radar was not rerun. A fake Radar CLI verifies that the gate
+  always requests `--skip-activeness` and reports detection-only behavior.
+
+## Published baseline checks
 
 - 321 offline Python tests passed. The normal run skips three opt-in live tests.
 - All three live tests were executed separately: database lifecycle, actual

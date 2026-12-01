@@ -106,6 +106,10 @@ statuses and returns 503 when customer data cannot be obtained. If only visit hi
 fails, owner and pet data remain available with HTTP 200 and `visitsUnavailable: true`;
 the owner page shows a warning instead of presenting missing history as a successful load.
 Successful visit loads, including empty histories, have `visitsUnavailable: false`.
+The Customers read, including response-body decoding, has a ten-second deadline;
+a timeout cancels that request and returns 503. Creating a visit rejects any
+supplied visit ID with 400 instead of allowing an existing history row to be
+overwritten.
 
 Customers, Vets, and Visits use the shared `spring-petclinic-vault-support` library.
 `petclinic.vault.database.enabled=true` enables its pool-owned native Spring Vault
@@ -115,6 +119,9 @@ disabled; do not add a `vault://` database import. Backend/role still use the
 softly evicts old connections, refuses new SQL after expiry, and recovers when Vault
 returns without requiring a service restart. In-flight transactions can finish;
 cached reads are not new database work.
+If proactive credential acquisition fails, the current credential remains usable
+only until its original lease deadline; that failed acquisition never extends
+its TTL. Independently delivered native expiry events still disable new work.
 
 Package the reactor and run the resulting service JARs, which include this shared
 library; single-module Maven run commands need the shared dependency built first.

@@ -63,6 +63,7 @@ public class RotatingVaultDataSource extends HikariDataSource
     private volatile long rolloverWindow;
     private volatile Lease currentLease;
     private volatile boolean initialized;
+    private volatile Thread rotatingThread;
     private long credentialGeneration;
     private boolean trackingConnections;
     private AuthenticationEventMulticaster authenticationEvents;
@@ -163,7 +164,10 @@ public class RotatingVaultDataSource extends HikariDataSource
                     extend(event.getLease().getLeaseDuration());
                 }
             } else if (event instanceof SecretLeaseExpiredEvent) {
-                expiresAt = 0;
+                // Manual rotation also emits expiry on acquisition failure, before the old TTL ends.
+                if (Thread.currentThread() != rotatingThread || nanoTime.getAsLong() >= expiresAt) {
+                    expiresAt = 0;
+                }
             }
         }
     }
@@ -187,6 +191,7 @@ public class RotatingVaultDataSource extends HikariDataSource
             return;
         }
         try {
+            rotatingThread = Thread.currentThread();
             try {
                 leases.rotate(requested);
             } catch (IllegalStateException terminalLease) {
@@ -198,6 +203,7 @@ public class RotatingVaultDataSource extends HikariDataSource
         } catch (RuntimeException error) {
             log.warn("VAULT_DATABASE_REACQUISITION_FAILED ({})", error.getClass().getSimpleName());
         } finally {
+            rotatingThread = null;
             maintaining.set(false);
         }
     }

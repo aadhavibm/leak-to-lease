@@ -25,6 +25,6 @@ import org.springframework.context.annotation.Profile;
  */
 @Configuration
 @EnableCaching
-@Profile("production")
+@Profile("!test")
 class CacheConfig {
 }

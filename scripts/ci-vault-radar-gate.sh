@@ -27,8 +27,9 @@ sys.path.insert(0, str(Path(root) / "lease-mcp"))
 try:
     import yaml
     from lease_mcp.security import (
-        compute_fingerprint, decode_properties_value, is_credential_key,
+        compute_fingerprint, credential_format, decode_properties_value, is_credential_key,
         parse_and_sanitize_text_line, parse_properties_assignment, validate_secret_value,
+        shell_credential_assignments,
     )
 except (ImportError, OSError):
     print("[CI Gate] ERROR: backend credential parser is unavailable.", file=sys.stderr)
@@ -118,13 +119,15 @@ if radar_configured:
     binary = shutil.which("vault-radar")
     if not binary:
         fail("Configured Vault Radar is unavailable; no local fallback was performed.")
+    print("[CI Gate] Activeness: skipped; detection does not prove credential validity.")
     raw_report = Path.cwd() / f".ltl-radar-{uuid.uuid4().hex}.json"
     try:
         descriptor = os.open(raw_report, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         os.close(descriptor)
         raw_report.unlink()
         result = subprocess.run(
-            [binary, "scan", "folder", "-p", str(target), "-o", str(raw_report), "-f", "json", "--disable-ui"],
+            [binary, "scan", "folder", "-p", str(target), "-o", str(raw_report), "-f", "json",
+             "--disable-ui", "--skip-activeness"],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
         )
         if result.returncode:
@@ -192,34 +195,46 @@ else:
         elif isinstance(node, yaml.SequenceNode):
             for value in node.value:
                 yaml_credentials(value, path, lines)
+        elif isinstance(node, yaml.ScalarNode):
+            assignment = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)=(.*)", node.value, re.DOTALL)
+            if assignment and is_credential_key(assignment[1]) and assignment[2] and not placeholder_value.fullmatch(assignment[2]):
+                findings.append({
+                    "path": str(path), "line": node.start_mark.line + 1,
+                    "status": "UNSUPPORTED_CREDENTIAL_VALUE",
+                })
 
     try:
         for path in files:
             suffix = path.suffix.lower()
-            if target.is_dir() and suffix not in {".yaml", ".yml", ".properties", ".conf", ".env", ".md", ".markdown"} and path.name != ".env":
+            if target.is_dir() and suffix not in {".yaml", ".yml", ".properties", ".conf", ".env", ".sh", ".md", ".markdown"} and path.name.lower() != ".env":
                 continue
             text = path.read_text(encoding="utf-8")
             lines = text.split("\n")
-            if suffix in {".md", ".markdown"}:
+            hint = credential_format(path)
+            if hint == "shell":
                 for line, raw in enumerate(lines, 1):
-                    if not re.search(r"(?:^|\s)(?:export|docker)(?:\s|$)", raw):
+                    if raw.lstrip().startswith("#"):
                         continue
-                    assignments = [
-                        match for match in re.finditer(r"(?<!\S)([A-Za-z_][A-Za-z0-9_]*)=", raw)
-                        if is_credential_key(match.group(1))
-                    ]
+                    if suffix in {".md", ".markdown"} and not re.search(r"(?:^|\s)(?:export|docker)(?:\s|$)", raw):
+                        continue
+                    assignments = shell_credential_assignments(raw)
                     if not assignments:
                         continue
-                    reference = rf"(?:{placeholder}|'{placeholder}'|\"{placeholder}\")(?=\s|$|[;|&<>])"
-                    if all(re.match(reference, raw[match.end():]) for match in assignments):
+                    if re.fullmatch(r"\s*[\w.-]+\s*[:=]\s*", raw):
+                        continue
+                    boundary = r"(?=\s|$|[;|&<>])"
+                    if all(re.match(
+                        (placeholder + re.escape(match["quote"]) if match["quote"]
+                         else rf"(?:{placeholder}|'{placeholder}'|\"{placeholder}\")") + boundary,
+                        raw[match.end():],
+                    ) for match in assignments):
                         continue
                     add_finding(path, line, raw, "shell")
                 continue
-            if suffix in {".yaml", ".yml"}:
+            if hint == "yaml":
                 for document in yaml.compose_all(text):
                     yaml_credentials(document, path, lines)
             else:
-                hint = "shell" if suffix == ".env" or path.name == ".env" else "properties"
                 for line, raw in enumerate(lines, 1):
                     if hint == "properties":
                         assignment = parse_properties_assignment(raw)

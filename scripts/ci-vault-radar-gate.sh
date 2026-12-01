@@ -42,6 +42,8 @@ def fail(message):
 
 
 def readable(path):
+    if path.is_symlink():
+        raise OSError("linked scan input")
     mode = path.stat().st_mode
     if not mode & 0o444 or (stat.S_ISDIR(mode) and not mode & 0o111):
         raise OSError("unreadable scan input")
@@ -62,6 +64,8 @@ try:
         for directory, directories, names in os.walk(target, onerror=traversal_error):
             readable(Path(directory))
             directories[:] = [name for name in directories if name not in {".git", ".venv", "target", "node_modules"}]
+            for name in directories:
+                readable(Path(directory) / name)
             for name in names:
                 path = Path(directory) / name
                 readable(path)
@@ -71,7 +75,7 @@ try:
     else:
         raise OSError("unsupported scan input")
 except OSError:
-    fail("Scan target is missing, unreadable, or cannot be traversed.")
+    fail("Scan target is missing, linked, unreadable, or cannot be traversed.")
 
 report = Path(report_name)
 try:

@@ -32,22 +32,34 @@ diagnostic files outside the repository and still attempt resource cleanup.
   are blockers, not reasons to simulate success.
 - Run the same approved gate before and after; record whether real Radar or the
   local backend parser ran. A finding is exit `1`; scan errors are exit `2`.
+  Record the exact target paths, scanner identity/configuration and exclusions;
+  keep reports outside the source scope. Require `EXIT_ON_FAILURE=true` and
+  inspect the sanitized findings, not just the exit code. Do not narrow the
+  target or switch scanners to obtain a clean result. Linked inputs are scan
+  errors, not permission to follow or silently omit their targets.
+- Approvals and phase ordering are skill/operator responsibilities, not
+  server-side workflow state. A direct `rotate_root` call has no baseline or
+  migration guard.
 
 ## Approved quarantine and role setup
 
-1. Obtain file/Vault/database scope approval.
+1. Obtain file/Vault/database scope approval, including the active MySQL
+   acceptance and rejection probes and their exact endpoint/account/schema.
 2. Quarantine the finding at mount `secret`; require
    `QUARANTINED_AND_SANITIZED`. If available, pass the approved compatible
    `expected_fingerprint`.
 3. On `QUARANTINED_NOT_SANITIZED`, retain safe recovery metadata and stop. A
    concurrent edit, already-sanitized line or unsupported format must not be
    overwritten or retried blindly.
-4. Enable the approved database mount and verify any existing mount's type.
-5. Configure its MySQL connection using the returned quarantine reference and
+4. Call `prove_dead` for each reference at its approved original endpoint,
+   account and schema. Require `ACCEPTED`, `connection_rejected=false`,
+   `error_code=null` and `ERROR_CREDENTIAL_STILL_ACTIVE` before proceeding.
+   An already rejected or inconclusive baseline is a blocker.
+5. Enable the approved database mount and verify any existing mount's type.
+6. Configure its MySQL connection using the returned quarantine reference and
    literal `{{username}}`/`{{password}}` placeholders.
-6. Create the approved roles/SQL/TTLs. Review the default `%` and `localhost`
+7. Create the approved roles/SQL/TTLs. Review the default `%` and `localhost`
    root-rotation statements rather than assuming those accounts are correct.
-7. Confirm the original credential is accepted before rotation, server-side.
 
 ## Migration before rotation
 
@@ -75,7 +87,10 @@ diagnostic files outside the repository and still attempt resource cleanup.
 5. Recheck all downstream reads/writes and gateway behavior. PetClinic signals
    Visits degradation with `visitsUnavailable=true`; treat it as a failure of
    full application verification, even though owner data remains available.
-6. Run the same gate and require exit `0`. Do not disable the gate to make it pass.
+6. Run the same approved gate, scope and scanner configuration with
+   `EXIT_ON_FAILURE=true`. Require exit `0` and an empty sanitized findings
+   list. A scan error, changed scope or unresolved unsupported finding blocks
+   completion. Do not disable the gate to make it pass.
 7. Verify automatic credential/pool rollover beyond maximum TTL under actual
    database traffic. The bundled pool blocks new SQL after an unusable lease
    and retries recovery without service restart. Lease-aware readiness must be

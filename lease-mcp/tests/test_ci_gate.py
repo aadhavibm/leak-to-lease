@@ -48,6 +48,9 @@ def run_gate(workspace: Path, target: Path, **overrides):
     (rf"spring.datasource.pass\u0077ord {SYNTHETIC}" + "\n", ".properties"),
     (f"spring.cloud.vault.token={SYNTHETIC}\n", ".properties"),
     (f"MYSQL_ROOT_PASSWORD='{SYNTHETIC}'\n", ".env"),
+    (f"MYSQL_ROOT_PASSWORD='{SYNTHETIC};MYSQL_PASSWORD=literal'\n", ".env"),
+    (f'MYSQL_ROOT_PASSWORD="{SYNTHETIC}&&MYSQL_PASSWORD=literal"\n', ".env"),
+    (f"MYSQL_ROOT_PASSWORD={SYNTHETIC}\\;MYSQL_PASSWORD=literal\n", ".env"),
     ('password: "literal\\u0023escaped"\n', ".yaml"),
 ])
 def test_local_finds_credentials_without_printing_values(tmp_path, content, suffix):
@@ -194,6 +197,31 @@ def test_markdown_nonempty_shell_default_is_not_hidden(tmp_path):
     target.write_text("docker run -e MYSQL_ROOT_PASSWORD=${PASSWORD:-static-default} mysql:8.4.5\n")
     assert run_gate(tmp_path, target).returncode == 1
     assert json.loads((tmp_path / "safe-report.json").read_text())["findings"][0]["status"] == "UNSUPPORTED_CREDENTIAL_VALUE"
+
+
+@pytest.mark.parametrize("separator", [";", "&&", "||"])
+def test_shell_reference_does_not_hide_an_adjacent_command_credential(tmp_path, separator):
+    target = tmp_path / "README.md"
+    target.write_text(f"export MYSQL_ROOT_PASSWORD=${{PASSWORD}}{separator}MYSQL_PASSWORD={SYNTHETIC}\n")
+    assert run_gate(tmp_path, target).returncode == 1
+    finding, = json.loads((tmp_path / "safe-report.json").read_text())["findings"]
+    assert finding["status"] == "UNSUPPORTED_CREDENTIAL_VALUE"
+
+
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize("directory", [False, True])
+def test_linked_scan_inputs_fail_instead_of_skipping_or_leaving_scope(tmp_path, nested, directory):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    credential = outside / "application.yml"
+    credential.write_text(f"password: {SYNTHETIC}\n")
+    scope = tmp_path / "scope"
+    scope.mkdir()
+    linked = scope / ("linked-directory" if directory else "linked.yml")
+    linked.symlink_to(outside if directory else credential, target_is_directory=directory)
+    result = run_gate(tmp_path, scope if nested else linked)
+    assert result.returncode == 2
+    assert "ERROR" in result.stderr
 
 
 def test_repeated_directory_scan_does_not_scan_its_own_sanitized_report(tmp_path):
@@ -406,6 +434,17 @@ def test_radar_vendor_hashes_are_not_relabelled_as_credential_fingerprints(tmp_p
     finding, = json.loads((tmp_path / "safe-report.json").read_text())["findings"]
     assert finding == {"path": "application.yaml", "line": 3, "status": "RADAR_FINDING"}
     assert run_gate(tmp_path, tmp_path, **fake_radar, RADAR_TEST_MODE="vendor-hashes").returncode == 1
+
+
+def test_linked_scan_directory_is_rejected_before_radar(tmp_path, fake_radar):
+    scope = tmp_path / "scope"
+    scope.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (scope / "linked-directory").symlink_to(outside, target_is_directory=True)
+    result = run_gate(tmp_path, scope, **fake_radar, RADAR_TEST_MODE="empty")
+    assert result.returncode == 2
+    assert not (tmp_path / "radar-arguments.json").exists()
 
 
 @pytest.mark.parametrize("field", ["metadata.start_line", "line", "line_number", "start_line"])

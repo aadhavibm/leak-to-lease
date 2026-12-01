@@ -46,6 +46,9 @@ def record(value="synthetic-audit-only"):
     ("password=audit#literal\n", "audit#literal", "properties"),
     ('export MYSQL_ROOT_PASSWORD="audit with spaces"\n', "audit with spaces", None),
     ("export MYSQL_ROOT_PASSWORD='audit$HOME'\n", "audit$HOME", None),
+    ("export MYSQL_ROOT_PASSWORD='audit;MYSQL_PASSWORD=literal'\n", "audit;MYSQL_PASSWORD=literal", "shell"),
+    ('export MYSQL_ROOT_PASSWORD="audit&&MYSQL_PASSWORD=literal"\n', "audit&&MYSQL_PASSWORD=literal", "shell"),
+    (r"export MYSQL_ROOT_PASSWORD=audit\;MYSQL_PASSWORD=literal" + "\n", "audit;MYSQL_PASSWORD=literal", "shell"),
     (r"export MYSQL_ROOT_PASSWORD=audit\$literal" + "\n", "audit$literal", None),
     ('docker run -e MYSQL_ROOT_PASSWORD="audit\\\"quote" -e MYSQL_DATABASE=petclinic\n', 'audit"quote', None),
     (r'docker run -e "MYSQL_ROOT_PASSWORD=audit\$literal" mysql' + "\n", "audit$literal", "shell"),
@@ -109,6 +112,9 @@ def test_escaped_shell_quarantine_has_an_accepted_baseline_before_rotation(tmp_p
     "export MYSQL_ROOT_PASSWORD=$(not-executed)\n",
     "export MYSQL_ROOT_PASSWORD='unterminated\n",
     "export MYSQL_ROOT_PASSWORD=first MYSQL_PASSWORD=second\n",
+    "export MYSQL_ROOT_PASSWORD=first;MYSQL_PASSWORD=second\n",
+    "export MYSQL_ROOT_PASSWORD=first&&MYSQL_PASSWORD=second\n",
+    "export MYSQL_ROOT_PASSWORD=first||MYSQL_PASSWORD=second\n",
 ])
 def test_unsupported_or_noncredential_lines_are_rejected(line):
     with pytest.raises(ValueError):

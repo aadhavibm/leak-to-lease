@@ -49,7 +49,11 @@ flowchart LR
 | `lookup_lease` | Returns lease status and remaining lifetime |
 | `prove_dead` | Tests the quarantined value against the selected database account |
 
-Rotation requires an **accepted baseline** first. Only MySQL error **1045** counts as rejection; an unreachable database is reported as **INCONCLUSIVE**, never as success.
+The approved workflow requires an **accepted baseline** first. Only MySQL error **1045** counts as rejection; an unreachable database is reported as **INCONCLUSIVE**, never as success.
+
+The tools do not enforce operator approvals, baseline history, consumer migration
+or phase ordering. The skill and operator must gate each stage; attaching the
+backend alone is not authorization to rotate a credential.
 
 ## Design decisions (and failures testing caught)
 
@@ -65,7 +69,8 @@ Rotation requires an **accepted baseline** first. Only MySQL error **1045** coun
 
 ## Testing
 
-Fresh offline results: **388 Python tests passed (3 opt-in live tests skipped),
+Published backend pin `72ddb2dd5860cd94b0c15846b53793934f9b9bba` recorded
+**388 Python tests passed (3 opt-in live tests skipped),
 108 Java tests passed, and 5 Node timezone cases passed.**
 The audit regressions include native properties key/delimiter
 semantics, scanner hash isolation, reset-to-quarantine quoting, late
@@ -76,6 +81,19 @@ bounded Customers reads and rejection of visit IDs on creation. Whole-argument
 Docker quoting, detection-only Radar invocation, and Vets cache/profile isolation
 have focused regressions.
 Admin builds but has no tests.
+
+The local 2026-12-01 audit of that pin plus the scanner fixes passes **405
+offline Python tests (3 live tests skipped)**, **108 Java tests** and **5 Node
+timezone cases**. Shell syntax, dependency consistency, wheel import outside
+the checkout and actual seven-tool stdio MCP preflight also pass. The new
+regressions cover linked scan inputs, adjacent shell command assignments, and
+preserving quoted/escaped literal separators. After separate disposable-resource
+approval, the direct lifecycle test, real stdio workflow and full six-service
+replay also passed. Both workflows observed ACCEPTED before rotation and
+REJECTED/MySQL 1045 afterward; the application replay verified real work before
+and after rotation. All newly owned resources were removed. The timed TLS/AppRole
+test was not rerun. These changes have not been published as a new backend pin
+or accepted through fresh Bob orchestration.
 
 ```bash
 VAULT_ADDR=http://127.0.0.1:1 VAULT_TOKEN=offline-test-only \
@@ -96,7 +114,7 @@ lease-mcp/.venv/bin/python scripts/demo.py --allow-disposable-changes --integrat
 
 The third checks TLS/AppRole authentication, short maximum-TTL pool rollover, expired-lease readiness, and a Vault outage and recovery. It needs caller-owned TLS resources and a specific owned Vault PID, so a normal `pytest` run doesn't enable it.
 
-All three were rerun separately against fresh owned resources after the readiness
+At the published pin, all three were rerun separately against fresh owned resources after the readiness
 fixes above, together with the complete six-service replay. The TLS run used
 45-second maximum database leases and 105 seconds of traffic:
 **197 successful operations per service**, three observed database users per pool,
@@ -136,6 +154,13 @@ Safe empty-default references are distinguished from nonempty defaults. The inte
 
 The local fallback scans YAML, properties, `.conf`, `.env` and `.sh` files, plus credential assignments in `docker`/`export` command lines in Markdown. It does not scan arbitrary prose, images, audio, video or Git history. Use a broader approved scanner for those surfaces; a local result is not a Radar cloud result.
 
+The local directory traversal excludes `.git`, `.venv`, `target` and
+`node_modules`. Scan targets and non-excluded entries must not be symlinks:
+both scanner modes fail with exit `2` rather than follow linked files outside
+the approved scope or silently skip linked directories. Separately approve
+resolved sources if they also need scanning. Keep external writers paused;
+this preflight is not a filesystem sandbox or a snapshot of concurrent edits.
+
 Docker `-e KEY=...`, `--env KEY=...`, `-eKEY=...` and `--env=KEY=...`
 assignments support scanning and reference quarantine, including whole-argument
 single/double quoting such as `-e "KEY=..."` and `--env='KEY=...'`.
@@ -145,6 +170,11 @@ environment-list credentials are reported as `UNSUPPORTED_CREDENTIAL_VALUE`
 findings, never as clean; automatic quarantine of these list entries is not
 supported. They require a separately reviewed remediation, not a bypass of the
 scan gate.
+
+Credential assignments following adjacent `;`, `&&` or `||` separators are
+detected too. Multiple credential assignments on one line remain unsupported
+for automatic quarantine and stay findings, even when an earlier assignment
+is already a reference.
 
 Scanning the tracked demo tree intentionally reports its two starting password locations and upstream GenAI example/default values. Do not expect that entire tree to be clean or suppress those findings. Run before/after checks on the explicitly approved remediation copies; unrelated findings remain unresolved.
 
@@ -218,9 +248,18 @@ These example addresses apply only to the disposable replay: Vault reaches the c
 
 When MySQL TLS is configured, proof certificate verification uses the approved proof hostname/IP, which must match a certificate SAN. `LEASE_MCP_MYSQL_SERVER_NAME` applies to the Vault plugin, not a different hostname for the Python proof. Destination approval is additional to TLS and scoped Vault permissions; it does not replace them.
 
-## What's next
+## Bob skill status
 
-Leak to Lease is being turned into an IBM Bob skill.
+The canonical skill instructions are maintained separately in
+[draft collection PR #264](https://github.com/ibm-self-serve-assets/building-blocks/pull/264).
+That candidate pins the published backend revision above; installing the skill
+does not install this backend or approve infrastructure changes. This checkout
+is not itself an installed Bob skill.
+
+New backend changes require a new published pin and fresh skill/workflow
+validation before the collection's acceptance results can apply to them.
+Collection publication and permission to reuse this backend are separate
+requirements; the viewing-only terms below remain unchanged.
 
 ## Validation scope
 

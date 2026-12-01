@@ -63,11 +63,26 @@ def credential_format(source_path: str | Path) -> str | None:
 
 
 def shell_credential_assignments(line: str) -> list[re.Match[str]]:
+    boundaries = {0}
+    quote = None
+    escaped = False
+    for index, character in enumerate(line):
+        if escaped:
+            escaped = False
+        elif character == "\\" and quote != "'":
+            escaped = True
+        elif quote is not None:
+            if character == quote:
+                quote = None
+        elif character in ("'", '"'):
+            quote = character
+        elif character.isspace() or character in ";|&":
+            boundaries.add(index + 1)
     return [
         match for match in re.finditer(
-            r"""(?<!\S)(?:--env=|-e)?(?P<quote>['"]?)(?P<key>[A-Za-z_][A-Za-z0-9_]*)=""", line,
+            r"""(?<![^\s;|&])(?:--env=|-e)?(?P<quote>['"]?)(?P<key>[A-Za-z_][A-Za-z0-9_]*)=""", line,
         )
-        if is_credential_key(match["key"])
+        if match.start() in boundaries and is_credential_key(match["key"])
     ]
 
 
